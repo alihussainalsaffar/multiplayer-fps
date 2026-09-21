@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use mfps::bot::Bot;
+use mfps::bot::{line_of_sight, Bot};
 use mfps::maze::{generate, Maze};
 use mfps::protocol::*;
 
@@ -317,6 +317,12 @@ fn resolve_shot(world: &mut World, shooter_id: u32, victim_id: u32, maze: &Maze)
     };
     let distance = ((target.state.x - sx).powi(2) + (target.state.y - sy).powi(2)).sqrt();
     if distance > SHOT_RANGE {
+        return;
+    }
+    // A shot through a wall is either a bug or a cheat, so the server checks
+    // the sight line itself rather than trusting the client that claimed it.
+    let (tx, ty) = (target.state.x, target.state.y);
+    if !line_of_sight(maze, (sx, sy), (tx, ty)) {
         return;
     }
     target.state.health -= SHOT_DAMAGE;
