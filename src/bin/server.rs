@@ -1,12 +1,13 @@
 //! Game server: single-threaded UDP, accepts up to MAX_PLAYERS clients
-//! and broadcasts the world state 20 times per second.
+//! (bots included) and broadcasts the world state 20 times per second.
 //!
-//! Usage: cargo run --bin server [-- --level 1|2|3] [--port 34254]
+//! Usage: cargo run --bin server [-- --level 1|2|3] [--port 34254] [--bots N]
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
+use mfps::bot::Bot;
 use mfps::maze::{generate, Maze};
 use mfps::protocol::*;
 
@@ -14,15 +15,66 @@ const TICK: Duration = Duration::from_millis(50); // 20 broadcasts per second
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const SHOT_DAMAGE: i32 = 34;
 const SHOT_RANGE: f32 = 25.0;
+/// One human seat is always kept free, whatever `--bots` asks for.
+const MAX_BOTS: usize = MAX_PLAYERS - 1;
+
+/// Recognisable bot names; no space, `:` or `;`, those separate protocol fields.
+const BOT_NAMES: [&str; MAX_BOTS] = [
+    "BOT-Hunter",
+    "BOT-Nomad",
+    "BOT-Stalker",
+    "BOT-Ranger",
+    "BOT-Ghost",
+    "BOT-Reaper",
+    "BOT-Drifter",
+    "BOT-Prowler",
+    "BOT-Sentry",
+    "BOT-Raider",
+    "BOT-Wraith",
+    "BOT-Scout",
+    "BOT-Vulture",
+    "BOT-Rogue",
+    "BOT-Shade",
+];
 
 struct Player {
     state: PlayerState,
+    /// None for bots: they have no socket, never time out and are not sent to.
+    address: Option<SocketAddr>,
     last_seen: Instant,
+    bot: Option<Bot>,
+}
+
+/// Everything the game owns. Players are keyed by id so bots and humans live
+/// in the same table; humans are found back from their socket address.
+struct World {
+    players: HashMap<u32, Player>,
+    by_address: HashMap<SocketAddr, u32>,
+    next_id: u32,
+    spawn_seed: u64,
+}
+
+struct Options {
+    level: u32,
+    port: u16,
+    bots: usize,
+    /// A maze painted in the editor, used instead of the generated level.
+    maze_file: Option<String>,
 }
 
 fn main() {
-    let (level, port) = parse_args();
-    let maze = generate(level);
+    let options = parse_args();
+    // Level 0 means "not one of the generated levels": the client shows the
+    // HUD label "custom maze" instead of a level number that would be a lie.
+    let level = if options.maze_file.is_some() { 0 } else { options.level };
+    let port = options.port;
+    let maze = match &options.maze_file {
+        Some(path) => Maze::load_from_file(path).unwrap_or_else(|error| {
+            eprintln!("cannot use that maze: {error}");
+            std::process::exit(1);
+        }),
+        None => generate(level),
+    };
     let encoded_maze = maze.encode();
 
     let socket = UdpSocket::bind(("0.0.0.0", port)).expect("cannot bind the server port");
@@ -30,11 +82,19 @@ fn main() {
         .set_nonblocking(true)
         .expect("cannot switch the socket to non-blocking");
 
-    println!("maze-wars server: level {level}, listening on 0.0.0.0:{port}");
+    match &options.maze_file {
+        Some(path) => println!("maze-wars server: maze {path}, listening on 0.0.0.0:{port}"),
+        None => println!("maze-wars server: level {level}, listening on 0.0.0.0:{port}"),
+    }
 
-    let mut players: HashMap<SocketAddr, Player> = HashMap::new();
-    let mut next_id: u32 = 1;
-    let mut spawn_seed: u64 = 0x1234_5678;
+    let mut world = World {
+        players: HashMap::new(),
+        by_address: HashMap::new(),
+        next_id: 1,
+        spawn_seed: 0x1234_5678,
+    };
+    spawn_bots(&mut world, &maze, options.bots);
+
     let mut last_broadcast = Instant::now();
     let mut buffer = [0u8; 65536];
 
@@ -51,34 +111,41 @@ fn main() {
                 message,
                 from,
                 &socket,
-                &mut players,
-                &mut next_id,
+                &mut world,
                 &maze,
                 &encoded_maze,
                 level,
-                &mut spawn_seed,
             );
         }
 
-        // Drop silent clients.
+        // Drop silent clients; bots have no address and stay forever.
         let now = Instant::now();
-        players.retain(|address, player| {
+        let by_address = &mut world.by_address;
+        world.players.retain(|_, player| {
+            let Some(address) = player.address else {
+                return true;
+            };
             let alive = now.duration_since(player.last_seen) < CLIENT_TIMEOUT;
             if !alive {
                 println!("timeout: {} ({address})", player.state.name);
+                by_address.remove(&address);
             }
             alive
         });
 
-        // Broadcast the state.
-        if now.duration_since(last_broadcast) >= TICK {
+        // One tick: let the bots act, then tell everyone about the world.
+        let elapsed = now.duration_since(last_broadcast);
+        if elapsed >= TICK {
             last_broadcast = now;
+            tick_bots(&mut world, &maze, elapsed.as_secs_f32());
             let state = ServerMessage::State {
-                players: players.values().map(|p| p.state.clone()).collect(),
+                players: world.players.values().map(|p| p.state.clone()).collect(),
             }
             .encode();
-            for address in players.keys() {
-                let _ = socket.send_to(state.as_bytes(), address);
+            for player in world.players.values() {
+                if let Some(address) = player.address {
+                    let _ = socket.send_to(state.as_bytes(), address);
+                }
             }
         }
 
@@ -86,21 +153,81 @@ fn main() {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Seat the AI opponents before the match opens, logged like human joins.
+fn spawn_bots(world: &mut World, maze: &Maze, count: usize) {
+    for index in 0..count.min(MAX_BOTS) {
+        let id = world.next_id;
+        world.next_id += 1;
+        let name = BOT_NAMES[index % BOT_NAMES.len()].to_string();
+        let (x, y) = spawn_point(maze, &mut world.spawn_seed);
+        world.players.insert(
+            id,
+            Player {
+                state: PlayerState {
+                    id,
+                    name: name.clone(),
+                    x,
+                    y,
+                    angle: 0.0,
+                    health: 100,
+                    score: 0,
+                },
+                address: None,
+                last_seen: Instant::now(),
+                // The id seeds the brain, so a bot always plays the same way.
+                bot: Some(Bot::new(id, name.clone(), x, y, 0xB07 ^ id as u64)),
+            },
+        );
+        println!("join: {name} (id {id}) from the AI pool");
+    }
+}
+
+/// Run every bot brain for one tick and feed the results through the same
+/// validation a human client's `POS` and `SHOOT` would go through.
+fn tick_bots(world: &mut World, maze: &Maze, dt: f32) {
+    if !world.players.values().any(|p| p.bot.is_some()) {
+        return;
+    }
+    // Snapshot first: a bot must see the world as it was at the tick start.
+    let snapshot: Vec<PlayerState> = world.players.values().map(|p| p.state.clone()).collect();
+    let mut shots: Vec<(u32, u32)> = Vec::new();
+    for player in world.players.values_mut() {
+        let Some(bot) = player.bot.as_mut() else {
+            continue;
+        };
+        let action = bot.think(maze, &snapshot, dt);
+        // Same rule as a client POS: a position inside a wall is refused.
+        if !maze.is_wall(action.x as i32, action.y as i32) {
+            player.state.x = action.x;
+            player.state.y = action.y;
+        } else {
+            // Should not happen; resync the brain instead of letting it drift.
+            bot.respawn(player.state.x, player.state.y);
+        }
+        player.state.angle = action.angle;
+        if let Some(victim) = action.shoot_at {
+            shots.push((player.state.id, victim));
+        }
+    }
+    // Resolved after the loop: scoring needs the whole table mutably.
+    for (shooter, victim) in shots {
+        resolve_shot(world, shooter, victim, maze);
+    }
+}
+
 fn handle_message(
     message: ClientMessage,
     from: SocketAddr,
     socket: &UdpSocket,
-    players: &mut HashMap<SocketAddr, Player>,
-    next_id: &mut u32,
+    world: &mut World,
     maze: &Maze,
     encoded_maze: &str,
     level: u32,
-    spawn_seed: &mut u64,
 ) {
+    let known = world.by_address.get(&from).copied();
     match message {
         ClientMessage::Join { name } => {
-            if let Some(player) = players.get_mut(&from) {
+            if let Some(player) = known.and_then(|id| world.players.get_mut(&id)) {
                 // Duplicate JOIN (lost WELCOME): answer again.
                 player.last_seen = Instant::now();
                 let welcome = ServerMessage::Welcome {
@@ -111,26 +238,31 @@ fn handle_message(
                 let _ = socket.send_to(welcome.encode().as_bytes(), from);
                 return;
             }
-            if players.len() >= MAX_PLAYERS {
+            if world.players.len() >= MAX_PLAYERS {
                 let _ = socket.send_to(ServerMessage::Full.encode().as_bytes(), from);
                 return;
             }
-            let id = *next_id;
-            *next_id += 1;
-            let (x, y) = spawn_point(maze, spawn_seed);
-            let player = Player {
-                state: PlayerState {
-                    id,
-                    name: name.clone(),
-                    x,
-                    y,
-                    angle: 0.0,
-                    health: 100,
-                    score: 0,
+            let id = world.next_id;
+            world.next_id += 1;
+            let (x, y) = spawn_point(maze, &mut world.spawn_seed);
+            world.players.insert(
+                id,
+                Player {
+                    state: PlayerState {
+                        id,
+                        name: name.clone(),
+                        x,
+                        y,
+                        angle: 0.0,
+                        health: 100,
+                        score: 0,
+                    },
+                    address: Some(from),
+                    last_seen: Instant::now(),
+                    bot: None,
                 },
-                last_seen: Instant::now(),
-            };
-            players.insert(from, player);
+            );
+            world.by_address.insert(from, id);
             println!("join: {name} (id {id}) from {from}");
             let welcome = ServerMessage::Welcome {
                 id,
@@ -140,7 +272,7 @@ fn handle_message(
             let _ = socket.send_to(welcome.encode().as_bytes(), from);
         }
         ClientMessage::Position { x, y, angle } => {
-            if let Some(player) = players.get_mut(&from) {
+            if let Some(player) = known.and_then(|id| world.players.get_mut(&id)) {
                 player.last_seen = Instant::now();
                 // Reject teleports into walls; the client also collides.
                 if !maze.is_wall(x as i32, y as i32) {
@@ -151,39 +283,63 @@ fn handle_message(
             }
         }
         ClientMessage::Shoot { victim } => {
-            let Some(shooter) = players.get(&from) else {
+            let Some(shooter_id) = known else {
                 return;
             };
-            let shooter_id = shooter.state.id;
-            let (sx, sy) = (shooter.state.x, shooter.state.y);
-
-            let Some(target) = players.values_mut().find(|p| p.state.id == victim) else {
-                return;
-            };
-            let distance =
-                ((target.state.x - sx).powi(2) + (target.state.y - sy).powi(2)).sqrt();
-            if target.state.id == shooter_id || distance > SHOT_RANGE {
-                return;
+            if let Some(shooter) = world.players.get_mut(&shooter_id) {
+                shooter.last_seen = Instant::now();
             }
-            target.state.health -= SHOT_DAMAGE;
-            if target.state.health <= 0 {
-                let (x, y) = spawn_point(maze, spawn_seed);
-                target.state.x = x;
-                target.state.y = y;
-                target.state.health = 100;
-                let victim_name = target.state.name.clone();
-                if let Some(shooter) = players.values_mut().find(|p| p.state.id == shooter_id)
-                {
-                    shooter.state.score += 1;
-                    println!("frag: {} eliminated {victim_name}", shooter.state.name);
+            resolve_shot(world, shooter_id, victim, maze);
+        }
+        ClientMessage::Bye => {
+            if let Some(id) = known {
+                world.by_address.remove(&from);
+                if let Some(player) = world.players.remove(&id) {
+                    println!("bye: {}", player.state.name);
                 }
             }
         }
-        ClientMessage::Bye => {
-            if let Some(player) = players.remove(&from) {
-                println!("bye: {}", player.state.name);
-            }
-        }
+    }
+}
+
+/// One shot, whoever fired it: range check, damage, respawn and scoring.
+fn resolve_shot(world: &mut World, shooter_id: u32, victim_id: u32, maze: &Maze) {
+    if shooter_id == victim_id {
+        return; // no self-frags
+    }
+    let Some(shooter) = world.players.get(&shooter_id) else {
+        return;
+    };
+    let (sx, sy) = (shooter.state.x, shooter.state.y);
+
+    let Some(target) = world.players.get_mut(&victim_id) else {
+        return;
+    };
+    let distance = ((target.state.x - sx).powi(2) + (target.state.y - sy).powi(2)).sqrt();
+    if distance > SHOT_RANGE {
+        return;
+    }
+    target.state.health -= SHOT_DAMAGE;
+    if target.state.health > 0 {
+        return;
+    }
+
+    // Killed: respawn the victim somewhere else and credit the shooter.
+    let (x, y) = spawn_point(maze, &mut world.spawn_seed);
+    let Some(target) = world.players.get_mut(&victim_id) else {
+        return;
+    };
+    target.state.x = x;
+    target.state.y = y;
+    target.state.health = 100;
+    // A bot has to be told, otherwise it keeps walking its old route.
+    if let Some(bot) = target.bot.as_mut() {
+        bot.respawn(x, y);
+    }
+    let victim_name = target.state.name.clone();
+    if let Some(shooter) = world.players.get_mut(&shooter_id) {
+        shooter.state.score += 1;
+        println!("frag: {} eliminated {victim_name}", shooter.state.name);
     }
 }
 
@@ -197,14 +353,30 @@ fn spawn_point(maze: &Maze, seed: &mut u64) -> (f32, f32) {
     (x as f32 + 0.5, y as f32 + 0.5)
 }
 
-fn parse_args() -> (u32, u16) {
-    let mut level = 1;
-    let mut port = DEFAULT_PORT;
+fn usage() -> String {
+    format!(
+        "usage: server [--level 1|2|3] [--maze FILE] [--port {DEFAULT_PORT}] [--bots 0..={MAX_BOTS}]
+
+  --level, -l  which generated maze to play, 1 (easy) to 3 (hard)
+  --maze,  -m  play a maze saved by the editor instead of a generated level
+  --port,  -p  the UDP port to listen on
+  --bots,  -b  how many AI opponents to seat
+  --help,  -h  show this message"
+    )
+}
+
+fn parse_args() -> Options {
+    let mut options = Options {
+        level: 1,
+        port: DEFAULT_PORT,
+        bots: 0,
+        maze_file: None,
+    };
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--level" | "-l" => {
-                level = args
+                options.level = args
                     .next()
                     .and_then(|v| v.parse().ok())
                     .filter(|&v| (1..=3).contains(&v))
@@ -214,17 +386,38 @@ fn parse_args() -> (u32, u16) {
                     });
             }
             "--port" | "-p" => {
-                port = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+                options.port = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
                     eprintln!("--port expects a number");
                     std::process::exit(1);
                 });
             }
+            "--bots" | "-b" => {
+                let asked: usize = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("--bots expects a number");
+                    std::process::exit(1);
+                });
+                // Clamp rather than refuse: one seat stays free for a human.
+                options.bots = asked.min(MAX_BOTS);
+                if asked > MAX_BOTS {
+                    eprintln!("--bots capped at {MAX_BOTS}");
+                }
+            }
+            "--maze" | "-m" => {
+                options.maze_file = Some(args.next().unwrap_or_else(|| {
+                    eprintln!("--maze expects a file path");
+                    std::process::exit(1);
+                }));
+            }
+            "--help" | "-h" => {
+                println!("{}", usage());
+                std::process::exit(0);
+            }
             other => {
                 eprintln!("unknown argument '{other}'");
-                eprintln!("usage: server [--level 1|2|3] [--port {DEFAULT_PORT}]");
+                eprintln!("{}", usage());
                 std::process::exit(1);
             }
         }
     }
-    (level, port)
+    options
 }
