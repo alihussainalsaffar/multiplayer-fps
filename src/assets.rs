@@ -18,6 +18,11 @@ pub const TEX_SIZE: u32 = 64;
 pub const EYE_SIZE: u32 = 128;
 pub const GUN_W: u32 = 192;
 pub const GUN_H: u32 = 128;
+/// The equirectangular eyeball is 2:1 because that is the ratio at which a
+/// longitude degree and a latitude degree are the same number of texels, so
+/// detail near the equator — which is all of the iris — stays undistorted.
+pub const EYE_SPHERE_W: u32 = 256;
+pub const EYE_SPHERE_H: u32 = 128;
 
 /// How much darker an east/west wall face is. The renderer picks `wall_side`
 /// for those faces instead of shading per pixel.
@@ -38,7 +43,14 @@ pub struct Assets {
     pub wall: Texture2D,
     pub wall_side: Texture2D,
     pub floor: Texture2D,
+    /// The ceiling: darker and plainer than the floor, tiled one copy per cell.
+    pub ceiling: Texture2D,
+    /// The flat eye sprite, kept for the 2D overview map and the scoreboard.
     pub eye: Texture2D,
+    /// Equirectangular eyeball for the 3D sphere: u wraps 360 degrees around
+    /// the Y (pole) axis, v runs south pole (0) to north pole (1), and the
+    /// iris is centred on u = 0.5, v = 0.5 so the eye stares along +Z.
+    pub eye_sphere: Texture2D,
     pub gun: Texture2D,
     pub shoot: Option<Sound>,
     pub hit: Option<Sound>,
@@ -54,20 +66,28 @@ impl Assets {
         let wall = Texture2D::from_image(&face);
         let wall_side = Texture2D::from_image(&darkened(&face, SIDE_SHADE));
         let floor = Texture2D::from_image(&floor_image());
-        // Nearest keeps the raycaster crisp; a blurred stripe looks like mud.
+        let ceiling = Texture2D::from_image(&ceiling_image());
+        // Nearest keeps the tiled geometry crisp; one copy of these lands on
+        // every wall face, floor cell and ceiling cell, and a filtered stone
+        // looks like mud once the quad shrinks down the corridor.
         wall.set_filter(FilterMode::Nearest);
         wall_side.set_filter(FilterMode::Nearest);
         floor.set_filter(FilterMode::Nearest);
+        ceiling.set_filter(FilterMode::Nearest);
 
-        // The sprites are scaled smoothly, so they keep the default filter.
+        // These three are magnified smoothly — across a sphere, or across the
+        // bottom of the screen — so they keep the default linear filter.
         let eye = Texture2D::from_image(&eye_image());
+        let eye_sphere = Texture2D::from_image(&eye_sphere_image());
         let gun = Texture2D::from_image(&gun_image());
 
         Assets {
             wall,
             wall_side,
             floor,
+            ceiling,
             eye,
+            eye_sphere,
             gun,
             shoot: sound(include_bytes!("../assets/shoot.wav")).await,
             hit: sound(include_bytes!("../assets/hit.wav")).await,
@@ -318,6 +338,31 @@ fn floor_image() -> Image {
     image
 }
 
+/// Cold and nearly blue, where the floor is warm grey.
+const CEILING_BASE: [f32; 3] = [39.0, 39.0, 46.0];
+
+/// Unlit vaulting overhead. In 3D the player can look up, and the one thing
+/// the ceiling has to do is be instantly distinguishable from the floor: it is
+/// darker, bluer, and has no joints or grit to catch the eye. Deliberately
+/// about half the floor's tonal swing, so it reads as flat shadow.
+fn ceiling_image() -> Image {
+    let size = TEX_SIZE;
+    let mut rng = Rng(0x2D9F_60B4_E715_3C8A);
+    let blotches = value_noise(&mut rng, 4);
+    let grain = value_noise(&mut rng, size as usize);
+
+    let mut image = blank(size, size);
+    for y in 0..size {
+        for x in 0..size {
+            let at = (y * size + x) as usize;
+            let n = 0.84 * blotches[at] + 0.16 * grain[at];
+            let shade = 0.86 + 0.20 * n;
+            put(&mut image, x, y, shaded(CEILING_BASE, [0.0; 3], shade));
+        }
+    }
+    image
+}
+
 // ----------------------------------------------------------------- eyeball
 
 /// The Maze Wars eye: a shaded white sphere with a blue iris staring straight
@@ -386,6 +431,151 @@ fn eye_image() -> Image {
         }
     }
     downsample(&samples, size, size)
+}
+
+// ---------------------------------------------------------- eyeball, on a sphere
+
+const DEG: f32 = std::f32::consts::PI / 180.0;
+
+/// Half-angle of the iris. A spherical cap of half-angle `a` covers
+/// `1 - cos a` of the hemisphere facing the viewer, so 41 degrees puts a
+/// quarter of the visible ball under the iris: the wide unblinking stare Maze
+/// Wars is remembered for, and large enough to read down a long corridor.
+const IRIS_ANG: f32 = 41.0 * DEG;
+/// Kept at the same fraction of the iris as the flat sprite uses.
+const PUPIL_ANG: f32 = 17.0 * DEG;
+const SPEC_ANG: f32 = 8.0 * DEG;
+/// The glint sits up and to one side of the pupil, never on the axes through
+/// it, so it cannot be mistaken for part of the pupil at any distance.
+const SPEC_LAT: f32 = 18.0 * DEG;
+const SPEC_LON: f32 = -18.0 * DEG;
+/// Roughly one texel of feathering (a column is 360/256 = 1.4 degrees). The
+/// sphere magnifies this texture with a linear filter, and a hard step in the
+/// source still crawls badly along the limbal ring.
+const EDGE_ANG: f32 = 1.7 * DEG;
+/// Veins fade out inside this much of each pole, which is what keeps the
+/// pinch point from shredding: everything left there is flat sclera.
+const POLE_FADE: f32 = 0.10;
+
+const VEIN: [f32; 3] = [203.0, 126.0, 124.0];
+
+/// One band-limited plane wave over the unit sphere.
+struct Wave {
+    dir: [f32; 3],
+    freq: f32,
+    phase: f32,
+}
+
+/// Noise built from plane waves rather than a lattice. It is a smooth function
+/// of the 3D direction, so it is automatically seamless where u wraps and
+/// automatically near-constant at the poles, neither of which a flat noise
+/// grid sampled in (u, v) could manage.
+fn wave_set(rng: &mut Rng, count: usize, lo: f32, hi: f32) -> Vec<Wave> {
+    (0..count)
+        .map(|_| {
+            // Uniform over the sphere: z uniform, then a free angle about it.
+            let z = rng.unit() * 2.0 - 1.0;
+            let a = rng.unit() * std::f32::consts::TAU;
+            let r = (1.0 - z * z).max(0.0).sqrt();
+            Wave {
+                dir: [r * a.cos(), r * a.sin(), z],
+                freq: mix(lo, hi, rng.unit()),
+                phase: rng.unit() * std::f32::consts::TAU,
+            }
+        })
+        .collect()
+}
+
+/// Roughly `-1.0..1.0`: the terms are independent, so the sum grows with the
+/// square root of their count, not with the count.
+fn wave_sum(waves: &[Wave], d: [f32; 3]) -> f32 {
+    let mut total = 0.0;
+    for w in waves {
+        let dot = d[0] * w.dir[0] + d[1] * w.dir[1] + d[2] * w.dir[2];
+        total += (dot * w.freq + w.phase).sin();
+    }
+    total / (waves.len() as f32).sqrt()
+}
+
+/// 1 inside a cap of half-angle `limit`, 0 outside, feathered across `EDGE_ANG`.
+fn cap(ang: f32, limit: f32) -> f32 {
+    smooth(((limit - ang) / EDGE_ANG).clamp(0.0, 1.0))
+}
+
+/// The eyeball as an equirectangular map for the opponent spheres.
+///
+/// Everything is decided from the direction vector the texel stands for, never
+/// from its (u, v) distance: a circle drawn in texel space would come out
+/// pinched at the top and bottom once it is wrapped, whereas a cap measured as
+/// an angle from the stare axis is a true circle on the ball. There is no
+/// baked key light either — the texture turns with the sphere, so a lit side
+/// painted into it would swing around as the opponent turned.
+fn eye_sphere_image() -> Image {
+    let (w, h) = (EYE_SPHERE_W, EYE_SPHERE_H);
+    let mut rng = Rng(0x7C1D_4E9A_0B36_F251);
+    // Two scales: a broad tonal drift so the ball is not paper flat, and a
+    // higher band whose zero crossings become the veins.
+    let broad = wave_set(&mut rng, 4, 1.2, 2.6);
+    let fine = wave_set(&mut rng, 7, 4.0, 9.0);
+
+    // The stare axis is +Z, which is exactly where u = v = 0.5 lands below.
+    let spec = [
+        SPEC_LAT.cos() * SPEC_LON.sin(),
+        SPEC_LAT.sin(),
+        SPEC_LAT.cos() * SPEC_LON.cos(),
+    ];
+
+    let mut image = blank(w, h);
+    for y in 0..h {
+        // v = 0 is the south pole, v = 1 the north, so latitude runs with v.
+        let lat = ((y as f32 + 0.5) / h as f32 - 0.5) * std::f32::consts::PI;
+        let (slat, clat) = (lat.sin(), lat.cos());
+        // Detail dies out at the poles, where a whole row collapses to a point.
+        let detail = smooth(((clat - 0.03) / POLE_FADE).clamp(0.0, 1.0));
+
+        for x in 0..w {
+            let lon = ((x as f32 + 0.5) / w as f32 - 0.5) * std::f32::consts::TAU;
+            let d = [clat * lon.sin(), slat, clat * lon.cos()];
+            let ang = d[2].clamp(-1.0, 1.0).acos();
+            let n = wave_sum(&fine, d);
+
+            // Sclera: near-white, drifting by a few percent, with thin veins
+            // along the zero crossings of the fine band.
+            let tone = 1.0 + 0.045 * wave_sum(&broad, d) * detail;
+            let vein = (1.0 - (n / 0.24).abs().min(1.0)).powi(4) * detail;
+            let mut colour = mix3(scale3(SCLERA, tone), VEIN, 0.30 * vein);
+
+            let inside = cap(ang, IRIS_ANG);
+            if inside > 0.0 {
+                let t = (ang / IRIS_ANG).min(1.0);
+                // Fibres radiate from the pupil, so they follow the angle
+                // around the stare axis; the noise stops them being a comb.
+                let phi = d[1].atan2(d[0]);
+                let fibre = 1.0 + 0.085 * (phi * 13.0 + 1.9 * n).sin();
+                let ring = mix(1.0, 0.46, smooth(((t - 0.80) / 0.20).clamp(0.0, 1.0)));
+                let depth = (0.72 + 0.42 * t) * ring;
+                colour = mix3(colour, scale3(IRIS, depth * fibre), inside);
+            }
+            colour = mix3(colour, PUPIL, cap(ang, PUPIL_ANG));
+
+            // The glint goes on last so it also catches the pupil.
+            let sd = (d[0] * spec[0] + d[1] * spec[1] + d[2] * spec[2])
+                .clamp(-1.0, 1.0)
+                .acos();
+            if sd < SPEC_ANG {
+                let k = (1.0 - sd / SPEC_ANG).powf(0.6) * 0.95;
+                colour = mix3(colour, [255.0, 255.0, 255.0], k);
+            }
+
+            put(
+                &mut image,
+                x,
+                y,
+                [byte(colour[0]), byte(colour[1]), byte(colour[2]), 255],
+            );
+        }
+    }
+    image
 }
 
 // --------------------------------------------------------------- viewmodel
@@ -547,6 +737,52 @@ mod tests {
         total / (height * 3) as f32
     }
 
+    /// Mean of one channel over a whole image.
+    fn channel_mean(image: &Image, channel: usize) -> f32 {
+        let texels = image.bytes.chunks_exact(4);
+        let count = texels.len() as f32;
+        image
+            .bytes
+            .chunks_exact(4)
+            .map(|t| t[channel] as f32)
+            .sum::<f32>()
+            / count
+    }
+
+    /// Standard deviation of one channel: how busy the texture looks.
+    fn channel_spread(image: &Image, channel: usize) -> f32 {
+        let mean = channel_mean(image, channel);
+        let count = image.bytes.chunks_exact(4).len() as f32;
+        (image
+            .bytes
+            .chunks_exact(4)
+            .map(|t| (t[channel] as f32 - mean).powi(2))
+            .sum::<f32>()
+            / count)
+            .sqrt()
+    }
+
+    /// Anything this dark on the eyeball is iris or pupil; the sclera never
+    /// drops below 200 in red, even under the heaviest vein.
+    const DARK: u8 = 120;
+
+    /// First and last index along a row (or column) that is iris-dark.
+    fn dark_extent(image: &Image, along_row: bool, fixed: u32) -> (u32, u32) {
+        let (w, h) = (image.width as u32, image.height as u32);
+        let steps = if along_row { w } else { h };
+        let mut found: Option<(u32, u32)> = None;
+        for i in 0..steps {
+            let (x, y) = if along_row { (i, fixed) } else { (fixed, i) };
+            if texel(image, x, y)[0] < DARK {
+                found = Some(match found {
+                    Some((lo, _)) => (lo, i),
+                    None => (i, i),
+                });
+            }
+        }
+        found.expect("no dark texels found")
+    }
+
     #[test]
     fn images_have_the_expected_size() {
         let wall = wall_image();
@@ -557,6 +793,8 @@ mod tests {
         assert_eq!((eye.width as u32, eye.height as u32), (EYE_SIZE, EYE_SIZE));
         let gun = gun_image();
         assert_eq!((gun.width as u32, gun.height as u32), (GUN_W, GUN_H));
+        let ceiling = ceiling_image();
+        assert_eq!((ceiling.width as u32, ceiling.height as u32), (TEX_SIZE, TEX_SIZE));
         assert_eq!(wall.bytes.len(), (TEX_SIZE * TEX_SIZE * 4) as usize);
     }
 
@@ -639,12 +877,208 @@ mod tests {
     }
 
     #[test]
+    fn eye_sphere_is_the_right_shape_and_fully_opaque() {
+        let eye = eye_sphere_image();
+        assert_eq!(
+            (eye.width as u32, eye.height as u32),
+            (EYE_SPHERE_W, EYE_SPHERE_H)
+        );
+        // 2:1 is what makes a longitude degree and a latitude degree the same
+        // number of texels, so the iris is not squashed by the mapping.
+        assert_eq!(EYE_SPHERE_W, EYE_SPHERE_H * 2);
+        // It wraps a solid ball: a single transparent texel would punch a hole
+        // straight through an opponent.
+        for t in eye.bytes.chunks_exact(4) {
+            assert_eq!(t[3], 255, "eye_sphere must be fully opaque");
+        }
+    }
+
+    #[test]
+    fn eye_sphere_iris_is_a_true_circle_on_the_ball() {
+        let eye = eye_sphere_image();
+        let (mx, my) = (EYE_SPHERE_W / 2, EYE_SPHERE_H / 2);
+
+        // Dead centre is the pupil; a quarter of the way around is sclera.
+        assert!(texel(&eye, mx, my)[0] < 30, "pupil: {:?}", texel(&eye, mx, my));
+        let far = texel(&eye, mx / 2, my);
+        assert!(far[0] > 190, "sclera: {far:?}");
+
+        let (x0, x1) = dark_extent(&eye, true, my);
+        let (y0, y1) = dark_extent(&eye, false, mx);
+        let width = (x1 - x0 + 1) as f32;
+        let height = (y1 - y0 + 1) as f32;
+        // The iris is drawn as an angular cap, so it spans the same number of
+        // DEGREES either way: 2 * IRIS_ANG.
+        let expect = 2.0 * IRIS_ANG / DEG * EYE_SPHERE_W as f32 / 360.0;
+        assert!((width - expect).abs() < 3.0, "width {width} vs {expect}");
+        assert!((height - expect).abs() < 3.0, "height {height} vs {expect}");
+        // In normalised UV that is twice as much v as u — the equirectangular
+        // stretch. In TEXELS the two cancel on a 2:1 map, which is the whole
+        // reason the map is 2:1, so here the region comes out square.
+        let uv_ratio = (height / EYE_SPHERE_H as f32) / (width / EYE_SPHERE_W as f32);
+        assert!((uv_ratio - 2.0).abs() < 0.12, "uv ratio {uv_ratio}");
+        assert!((width / height - 1.0).abs() < 0.08, "texel ratio {width}x{height}");
+
+        // Area check, weighted by cos(latitude) because rows near a pole stand
+        // for far less of the sphere: the iris must cover 22-28% of the
+        // hemisphere a player sees.
+        let (mut dark, mut total) = (0.0f64, 0.0f64);
+        for y in 0..EYE_SPHERE_H {
+            let lat = ((y as f32 + 0.5) / EYE_SPHERE_H as f32 - 0.5) * std::f32::consts::PI;
+            let weight = lat.cos() as f64;
+            for x in 0..EYE_SPHERE_W {
+                total += weight;
+                if texel(&eye, x, y)[0] < DARK {
+                    dark += weight;
+                }
+            }
+        }
+        // Of the whole sphere; the visible half is twice that share.
+        let hemisphere = 2.0 * dark / total;
+        assert!(
+            (0.22..0.28).contains(&hemisphere),
+            "iris covers {hemisphere} of the visible hemisphere"
+        );
+    }
+
+    /// Sample the map at an arbitrary direction on the ball, nearest texel.
+    fn at_direction(image: &Image, lat: f32, lon: f32) -> [u8; 4] {
+        let w = image.width as f32;
+        let h = image.height as f32;
+        let u = lon / std::f32::consts::TAU + 0.5;
+        let v = lat / std::f32::consts::PI + 0.5;
+        let x = ((u * w) as u32).min(image.width as u32 - 1);
+        let y = ((v * h) as u32).min(image.height as u32 - 1);
+        texel(image, x, y)
+    }
+
+    #[test]
+    fn eye_sphere_iris_edge_sits_at_one_constant_angle() {
+        let eye = eye_sphere_image();
+        // Walk outwards from the stare axis along many bearings and note where
+        // the iris gives way to sclera. If the iris had been drawn as a circle
+        // in texel space, this radius would collapse towards the bearings that
+        // run up and down; being an angular cap, it must not move at all.
+        let mut lo = f32::MAX;
+        let mut hi = 0.0f32;
+        for step in 0..48 {
+            let bearing = step as f32 / 48.0 * std::f32::consts::TAU;
+            let mut edge = 0.0;
+            for tick in 0..900 {
+                let ang = tick as f32 * 0.1 * DEG;
+                // Rotate the stare axis out by `ang` along this bearing.
+                let (sa, ca) = (ang.sin(), ang.cos());
+                let d = [sa * bearing.cos(), sa * bearing.sin(), ca];
+                let lat = d[1].clamp(-1.0, 1.0).asin();
+                let lon = d[0].atan2(d[2]);
+                if at_direction(&eye, lat, lon)[0] < DARK {
+                    edge = ang;
+                }
+            }
+            lo = lo.min(edge);
+            hi = hi.max(edge);
+        }
+        let (lo, hi) = (lo / DEG, hi / DEG);
+        assert!(hi - lo < 2.5, "iris edge wanders between {lo} and {hi} degrees");
+        assert!(
+            (lo - IRIS_ANG / DEG).abs() < 3.0,
+            "iris edge at {lo} degrees, wanted {}",
+            IRIS_ANG / DEG
+        );
+    }
+
+    #[test]
+    fn eye_sphere_wraps_without_a_seam() {
+        let eye = eye_sphere_image();
+        // Column 0 and column 255 sit either side of the back of the head, 1.4
+        // degrees apart, so they must look like ordinary neighbours.
+        let seam = column_gap(&eye, EYE_SPHERE_W - 1, 0);
+        let neighbours = column_gap(&eye, 80, 81);
+        assert!(seam < 4.0, "seam gap {seam}");
+        assert!(seam < neighbours + 3.0, "seam {seam} vs neighbours {neighbours}");
+        for y in 0..EYE_SPHERE_H {
+            let (a, b) = (texel(&eye, EYE_SPHERE_W - 1, y), texel(&eye, 0, y));
+            for channel in 0..3 {
+                let jump = (a[channel] as i32 - b[channel] as i32).abs();
+                assert!(jump < 14, "row {y} channel {channel} jumps {jump}");
+            }
+        }
+    }
+
+    #[test]
+    fn eye_sphere_poles_do_not_tear() {
+        let eye = eye_sphere_image();
+        // Each of these rows collapses to one point on the ball, so anything
+        // that varies along it is smeared into a pinwheel at the top or bottom.
+        for row in [0, EYE_SPHERE_H - 1] {
+            for channel in 0..3 {
+                let values: Vec<u8> = (0..EYE_SPHERE_W)
+                    .map(|x| texel(&eye, x, row)[channel])
+                    .collect();
+                let lo = *values.iter().min().unwrap();
+                let hi = *values.iter().max().unwrap();
+                assert!(hi - lo <= 2, "pole row {row} channel {channel}: {lo}..{hi}");
+            }
+        }
+    }
+
+    #[test]
+    fn eye_sphere_sclera_is_off_white_but_not_flat() {
+        let eye = eye_sphere_image();
+        // Sample well clear of the iris: the feathered limbal edge is neither
+        // sclera nor iris and would drag both readings around. Green separates
+        // sclera from vein best, the vein tint being the reddish one.
+        let (mut sum, mut count, mut lowest) = (0.0f32, 0u32, 255u8);
+        for y in 0..EYE_SPHERE_H {
+            let lat = ((y as f32 + 0.5) / EYE_SPHERE_H as f32 - 0.5) * std::f32::consts::PI;
+            for x in 0..EYE_SPHERE_W {
+                let lon = ((x as f32 + 0.5) / EYE_SPHERE_W as f32 - 0.5) * std::f32::consts::TAU;
+                if (lat.cos() * lon.cos()).clamp(-1.0, 1.0).acos() < IRIS_ANG + 4.0 * DEG {
+                    continue;
+                }
+                let green = texel(&eye, x, y)[1];
+                sum += green as f32;
+                count += 1;
+                lowest = lowest.min(green);
+            }
+        }
+        let mean = sum / count as f32;
+        let lowest = lowest as f32;
+        assert!(mean > 225.0, "sclera should read as white, mean green {mean}");
+        // ...but a perfectly uniform ball looks like plastic up close.
+        assert!(lowest < mean - 12.0, "no veining at all: lowest {lowest}");
+        assert!(lowest > 150.0, "veining far too heavy: lowest {lowest}");
+    }
+
+    #[test]
+    fn ceiling_is_darker_and_plainer_than_the_floor() {
+        let floor = floor_image();
+        let ceiling = ceiling_image();
+        for channel in 0..3 {
+            let above = channel_mean(&ceiling, channel);
+            let below = channel_mean(&floor, channel);
+            assert!(above < below - 8.0, "channel {channel}: {above} vs {below}");
+        }
+        // Lower contrast too, or the eye keeps being pulled upwards.
+        let busy = channel_spread(&floor, 0);
+        let calm = channel_spread(&ceiling, 0);
+        assert!(calm < busy * 0.6, "ceiling spread {calm} vs floor {busy}");
+        // Still opaque, and tiling, like every other geometry texture.
+        for t in ceiling.bytes.chunks_exact(4) {
+            assert_eq!(t[3], 255);
+        }
+        assert!(column_gap(&ceiling, TEX_SIZE - 1, 0) < 6.0);
+    }
+
+    #[test]
     fn generation_is_deterministic() {
         // A second run on the same machine, and any run on another one, must
         // produce the same art: the generators only use the fixed xorshift.
         assert_eq!(wall_image().bytes, wall_image().bytes);
         assert_eq!(floor_image().bytes, floor_image().bytes);
+        assert_eq!(ceiling_image().bytes, ceiling_image().bytes);
         assert_eq!(eye_image().bytes, eye_image().bytes);
+        assert_eq!(eye_sphere_image().bytes, eye_sphere_image().bytes);
         assert_eq!(gun_image().bytes, gun_image().bytes);
     }
 
