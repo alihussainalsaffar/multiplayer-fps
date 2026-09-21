@@ -49,6 +49,79 @@ impl Maze {
             .count()
     }
 
+
+    /// Blank grid (all walls) for the editor.
+    pub fn solid(width: usize, height: usize) -> Maze {
+        Maze { width, height, cells: vec![true; width * height] }
+    }
+
+    pub fn set_wall(&mut self, x: i32, y: i32, wall: bool) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        self.cells[y as usize * self.width + x as usize] = wall;
+    }
+
+    /// Seal the outer ring so players can never leave the maze.
+    pub fn seal_borders(&mut self) {
+        for x in 0..self.width as i32 {
+            self.set_wall(x, 0, true);
+            self.set_wall(x, self.height as i32 - 1, true);
+        }
+        for y in 0..self.height as i32 {
+            self.set_wall(0, y, true);
+            self.set_wall(self.width as i32 - 1, y, true);
+        }
+    }
+
+    /// Every open cell reachable from the first one? A playable maze needs this.
+    pub fn is_connected(&self) -> bool {
+        let open = self.open_cells();
+        let Some(&start) = open.first() else {
+            return false;
+        };
+        let mut seen = vec![false; self.width * self.height];
+        seen[start.1 * self.width + start.0] = true;
+        let mut stack = vec![start];
+        let mut count = 1;
+        while let Some((x, y)) = stack.pop() {
+            for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if !self.is_wall(nx, ny) && !seen[ny as usize * self.width + nx as usize] {
+                    seen[ny as usize * self.width + nx as usize] = true;
+                    count += 1;
+                    stack.push((nx as usize, ny as usize));
+                }
+            }
+        }
+        count == open.len()
+    }
+
+    /// Save as one text line per row, the format the editor and server share.
+    pub fn save_to_file(&self, path: &str) -> Result<(), String> {
+        let body = self.encode().replace('|', "
+");
+        std::fs::write(path, body + "
+").map_err(|e| format!("{path}: {e}"))
+    }
+
+    pub fn load_from_file(path: &str) -> Result<Maze, String> {
+        let body = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let rows: Vec<&str> = body.lines().map(|l| l.trim_end()).filter(|l| !l.is_empty()).collect();
+        if rows.is_empty() {
+            return Err(format!("{path}: the file is empty"));
+        }
+        let maze = Maze::decode(&rows.join("|"))
+            .ok_or_else(|| format!("{path}: rows must all have the same length"))?;
+        if maze.open_cells().is_empty() {
+            return Err(format!("{path}: the maze has no open cell"));
+        }
+        if !maze.is_connected() {
+            return Err(format!("{path}: some open areas cannot be reached"));
+        }
+        Ok(maze)
+    }
+
     /// Serialize as rows of `#` and `.` joined with `|`.
     pub fn encode(&self) -> String {
         let mut rows = Vec::with_capacity(self.height);
