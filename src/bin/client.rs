@@ -1,28 +1,44 @@
 //! Game client: asks for the server address and a username (on the console by
 //! default, or on a graphical launcher with `--gui`), then opens the game
-//! window: a textured raycasting renderer, a minimap and a frame-rate display.
+//! window: a real 3D renderer, a minimap and a frame-rate display.
+//!
+//! The world is drawn as actual geometry through macroquad's `Camera3D`, so
+//! the depth buffer sorts walls against players for free and opponents are
+//! spheres you can walk around rather than flat sprites.
 
 use std::io::{self, Write as _};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use macroquad::audio::{play_sound_once, Sound};
+use macroquad::models::Mesh;
 use macroquad::prelude::*;
 
-use mfps::assets::{Assets, TEX_SIZE};
+use mfps::assets::Assets;
 use mfps::hosts::History;
 use mfps::launcher;
 use mfps::maze::Maze;
+use mfps::mesh3d::{self, Model, EYE_HEIGHT};
 use mfps::protocol::*;
 
-const FOV: f32 = std::f32::consts::FRAC_PI_3; // 60 degrees
+const FOV_Y: f32 = 1.05; // vertical field of view, radians
 const MOVE_SPEED: f32 = 3.2; // tiles per second
 const TURN_SPEED: f32 = 2.6; // radians per second
 const MOUSE_SENSITIVITY: f32 = 2.6;
+const PITCH_LIMIT: f32 = 0.9;
 const PLAYER_RADIUS: f32 = 0.22;
-const COLUMN_WIDTH: f32 = 2.0;
+/// The eyeball's radius in world units, used for drawing and for aiming.
+const EYE_RADIUS: f32 = 0.22;
 const POSITION_RATE: Duration = Duration::from_millis(50);
 const BANNER_TIME: f32 = 2.0;
+
+/// The weapon sits closer to the camera than a wall can ever be: collision
+/// keeps the player's centre at least PLAYER_RADIUS from any wall face, so a
+/// muzzle inside that radius never pokes through one.
+const GUN_SCALE: f32 = 0.26;
+const GUN_FORWARD: f32 = 0.035;
+const GUN_RIGHT: f32 = 0.055;
+const GUN_DOWN: f32 = 0.045;
 
 fn main() {
     let gui = parse_args();
@@ -271,16 +287,21 @@ struct Me {
     x: f32,
     y: f32,
     angle: f32,
+    pitch: f32,
 }
 
-/// What a ray hit, with everything the texture mapper needs.
-struct Hit {
-    /// Euclidean distance along the ray.
-    distance: f32,
-    /// 0 = a wall face perpendicular to X, 1 = perpendicular to Y.
-    side: i32,
-    /// Where along the wall face we landed, in 0..1.
-    wall_x: f32,
+impl Me {
+    /// Where the camera sits, at eye height above our map position.
+    fn eye(&self) -> Vec3 {
+        vec3(self.x, EYE_HEIGHT, self.y)
+    }
+
+    /// The unit vector we are looking along, pitch included.
+    fn look(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.angle.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        vec3(cos_yaw * cos_pitch, sin_pitch, sin_yaw * cos_pitch)
+    }
 }
 
 async fn game(connection: Connection) {
@@ -292,12 +313,42 @@ async fn game(connection: Connection) {
     } = connection;
     let assets = Assets::load().await;
 
+    // macroquad batches into a 10k-vertex buffer by default and silently
+    // truncates anything bigger, which quietly ate half of the maze. One
+    // 16-bit index space is the most a single mesh can hold, so size the
+    // buffer for exactly that and nothing can be dropped again.
+    gl_set_drawcall_buffer_capacity(u16::MAX as usize + 1, (u16::MAX as usize + 1) * 3 / 2);
+
+    // The maze never changes, so its geometry is built once and then it is
+    // three draw calls a frame no matter how big the level is.
+    let mut walls = mesh3d::wall_mesh(&maze);
+    walls.texture = Some(assets.wall.clone());
+    let mut floor = mesh3d::floor_mesh(&maze);
+    floor.texture = Some(assets.floor.clone());
+    let mut ceiling = mesh3d::ceiling_mesh(&maze);
+    ceiling.texture = Some(assets.ceiling.clone());
+
+    let eye_model = mesh3d::sphere_model(14, 22);
+    let gun_model = mesh3d::gun_model();
+    // Every opponent goes into one batch, so all of them cost a single call.
+    let mut eye_batch = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        texture: Some(assets.eye_sphere.clone()),
+    };
+    let mut gun_batch = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        texture: None,
+    };
+
     // Everyone the server knows about, including ourselves.
     let mut players: Vec<PlayerState> = Vec::new();
     let mut me = Me {
         x: 1.5,
         y: 1.5,
         angle: 0.0,
+        pitch: 0.0,
     };
     let mut spawned = false;
     let mut last_health = 100;
@@ -310,7 +361,6 @@ async fn game(connection: Connection) {
     let mut step_timer = 0.0f32;
     let mut last_position_sent = Instant::now();
     let mut buffer = [0u8; 65536];
-    let mut zbuffer: Vec<f32> = Vec::new();
 
     // Mouse look is the comfortable way to aim; Escape hands the cursor back.
     let mut mouse_look = true;
@@ -375,7 +425,9 @@ async fn game(connection: Connection) {
         if mouse_look {
             // mouse_delta_position is in normalised screen units and already
             // frame-relative, so it must not be scaled by dt.
-            me.angle -= mouse_delta_position().x * MOUSE_SENSITIVITY;
+            let delta = mouse_delta_position();
+            me.angle -= delta.x * MOUSE_SENSITIVITY;
+            me.pitch = (me.pitch + delta.y * MOUSE_SENSITIVITY).clamp(-PITCH_LIMIT, PITCH_LIMIT);
         }
 
         let (mut forward, mut strafe) = (0.0f32, 0.0f32);
@@ -426,99 +478,57 @@ async fn game(connection: Connection) {
             let _ = socket.send(message.encode().as_bytes());
         }
 
-        // ------------------------------------------------------- rendering
-        clear_background(BLACK);
-        let width = screen_width();
-        let height = screen_height();
-        let horizon = height / 2.0;
+        // Who is under the crosshair: a real cone test against the opponent's
+        // sphere, so you have to be aiming at them rather than merely near.
+        let target = aim(&maze, &me, &players, my_id);
 
-        draw_sky_and_floor(width, height, horizon);
-
-        // Walls, one textured vertical stripe per column (DDA raycasting).
-        let columns = (width / COLUMN_WIDTH) as usize;
-        zbuffer.clear();
-        zbuffer.resize(columns, f32::INFINITY);
-        for (column, depth) in zbuffer.iter_mut().enumerate() {
-            let ray_angle = me.angle + ((column as f32 + 0.5) / columns as f32 - 0.5) * FOV;
-            let hit = cast_ray(&maze, me.x, me.y, ray_angle);
-            // Remove the fisheye effect: the DDA measures along the ray.
-            let corrected = hit.distance * (ray_angle - me.angle).cos();
-            *depth = corrected;
-            if !corrected.is_finite() {
-                continue;
-            }
-
-            let wall_height = (height / corrected).min(height * 4.0);
-            // Distance shading, plus a flat darkening on one axis so corners
-            // read even where two faces meet at the same distance.
-            let shade = (1.0 / (1.0 + corrected * corrected * 0.05)).clamp(0.16, 1.0)
-                * if hit.side == 0 { 0.68 } else { 1.0 };
-            let tex_x = (hit.wall_x * TEX_SIZE as f32).clamp(0.0, TEX_SIZE as f32 - 1.0);
-            draw_texture_ex(
-                &assets.wall,
-                column as f32 * COLUMN_WIDTH,
-                (height - wall_height) / 2.0,
-                Color::new(shade, shade, shade, 1.0),
-                DrawTextureParams {
-                    dest_size: Some(vec2(COLUMN_WIDTH, wall_height)),
-                    source: Some(Rect::new(tex_x, 0.0, 1.0, TEX_SIZE as f32)),
-                    ..Default::default()
-                },
-            );
-        }
-
-        // Other players: Maze Wars eyeballs, drawn far to near and clipped
-        // column by column against the wall depths.
-        let mut target: Option<(u32, f32)> = None; // (id, distance) under the crosshair
-        let mut order: Vec<&PlayerState> = players.iter().filter(|p| p.id != my_id).collect();
-        order.sort_by(|a, b| {
-            let da = (a.x - me.x).powi(2) + (a.y - me.y).powi(2);
-            let db = (b.x - me.x).powi(2) + (b.y - me.y).powi(2);
-            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        for player in order {
-            let dx = player.x - me.x;
-            let dy = player.y - me.y;
-            let distance = (dx * dx + dy * dy).sqrt().max(0.001);
-            let mut relative = (dy.atan2(dx) - me.angle).rem_euclid(std::f32::consts::TAU);
-            if relative > std::f32::consts::PI {
-                relative -= std::f32::consts::TAU;
-            }
-            if relative.abs() > FOV / 2.0 + 0.5 {
-                continue;
-            }
-            let screen_x = (0.5 + relative / FOV) * width;
-            let size = ((height / distance) * 0.35).min(height * 2.0);
-            if draw_eyeball(&assets, &zbuffer, columns, screen_x, horizon, size, distance, player)
-                && relative.abs() < (0.07 / distance.sqrt()).max(0.035)
-                && target.is_none_or(|(_, d)| distance < d)
-            {
-                target = Some((player.id, distance));
-            }
-        }
-
-        // Shooting.
         if (is_key_pressed(KeyCode::Space) || is_mouse_button_pressed(MouseButton::Left))
             && mouse_look {
                 play(&assets.shoot);
                 muzzle_flash = 0.07;
                 recoil = 1.0;
-                if let Some((victim, _)) = target {
+                if let Some(victim) = target {
                     let _ = socket.send(ClientMessage::Shoot { victim }.encode().as_bytes());
                 }
             }
         muzzle_flash = (muzzle_flash - dt).max(0.0);
         recoil = (recoil - dt * 4.0).max(0.0);
 
-        draw_weapon(&assets, width, height, walk_cycle, recoil, muzzle_flash);
+        // ---------------------------------------------------- 3D rendering
+        clear_background(Color::new(0.04, 0.05, 0.07, 1.0));
+        let eye = me.eye();
+        set_camera(&Camera3D {
+            position: eye,
+            target: eye + me.look(),
+            up: Vec3::Y,
+            fovy: FOV_Y,
+            z_near: 0.01,
+            z_far: 80.0,
+            ..Default::default()
+        });
+
+        draw_mesh(&floor);
+        draw_mesh(&ceiling);
+        draw_mesh(&walls);
+        draw_players(&mut eye_batch, &eye_model, &players, my_id);
+        draw_weapon(&mut gun_batch, &gun_model, &me, walk_cycle, recoil);
+
+        // ------------------------------------------------------ 2D overlay
+        set_default_camera();
+        let width = screen_width();
+        let height = screen_height();
+
+        if muzzle_flash > 0.0 {
+            draw_rectangle(0.0, 0.0, width, height, Color::new(1.0, 0.9, 0.5, 0.07));
+        }
         draw_crosshair(width, height, target.is_some());
 
-        // Hit feedback.
         if hit_flash > 0.0 {
             hit_flash -= dt;
             draw_rectangle(0.0, 0.0, width, height, Color::new(0.8, 0.1, 0.1, hit_flash));
         }
 
+        draw_names(&me, &players, my_id, width, height);
         draw_minimap(&maze, &me, &players, my_id);
         draw_hud(&players, my_id, last_health, level, mouse_look);
 
@@ -578,185 +588,62 @@ fn collides(maze: &Maze, x: f32, y: f32) -> bool {
     false
 }
 
-/// Classic DDA grid traversal; returns the first wall hit with its texture
-/// coordinate.
-fn cast_ray(maze: &Maze, ox: f32, oy: f32, angle: f32) -> Hit {
-    let (dir_y, dir_x) = angle.sin_cos();
-    let mut map_x = ox as i32;
-    let mut map_y = oy as i32;
+/// The nearest opponent whose sphere the view ray actually passes through,
+/// and who is not hidden behind a wall.
+fn aim(maze: &Maze, me: &Me, players: &[PlayerState], my_id: u32) -> Option<u32> {
+    let eye = me.eye();
+    let look = me.look();
+    let mut best: Option<(u32, f32)> = None;
 
-    let delta_x = if dir_x == 0.0 {
-        f32::MAX
-    } else {
-        (1.0 / dir_x).abs()
-    };
-    let delta_y = if dir_y == 0.0 {
-        f32::MAX
-    } else {
-        (1.0 / dir_y).abs()
-    };
-
-    let (step_x, mut side_x) = if dir_x < 0.0 {
-        (-1, (ox - map_x as f32) * delta_x)
-    } else {
-        (1, (map_x as f32 + 1.0 - ox) * delta_x)
-    };
-    let (step_y, mut side_y) = if dir_y < 0.0 {
-        (-1, (oy - map_y as f32) * delta_y)
-    } else {
-        (1, (map_y as f32 + 1.0 - oy) * delta_y)
-    };
-
-    for _ in 0..256 {
-        let side = if side_x < side_y {
-            map_x += step_x;
-            side_x += delta_x;
-            0
-        } else {
-            map_y += step_y;
-            side_y += delta_y;
-            1
-        };
-        if maze.is_wall(map_x, map_y) {
-            let distance = if side == 0 {
-                side_x - delta_x
-            } else {
-                side_y - delta_y
-            };
-            // The texture runs along the face we hit, and is flipped on two of
-            // the four orientations so neighbouring faces line up.
-            let mut wall_x = if side == 0 {
-                oy + distance * dir_y
-            } else {
-                ox + distance * dir_x
-            };
-            wall_x -= wall_x.floor();
-            if (side == 0 && dir_x > 0.0) || (side == 1 && dir_y < 0.0) {
-                wall_x = 1.0 - wall_x;
-            }
-            return Hit {
-                distance,
-                side,
-                wall_x,
-            };
-        }
-    }
-    Hit {
-        distance: f32::MAX,
-        side: 0,
-        wall_x: 0.0,
-    }
-}
-
-// ------------------------------------------------------------------ drawing
-
-/// A banded gradient stands in for ceiling and floor: it gives the corridor a
-/// sense of depth for a handful of rectangles, instead of per-pixel floor
-/// casting that would cost far more than it is worth here.
-fn draw_sky_and_floor(width: f32, height: f32, horizon: f32) {
-    const BANDS: usize = 16;
-    let band = horizon / BANDS as f32;
-    for i in 0..BANDS {
-        let t = i as f32 / BANDS as f32;
-        let ceiling = 0.06 + 0.13 * t;
-        draw_rectangle(
-            0.0,
-            i as f32 * band,
-            width,
-            band + 1.0,
-            Color::new(ceiling * 0.8, ceiling * 0.9, ceiling * 1.25, 1.0),
-        );
-        let floor = 0.19 - 0.13 * t;
-        draw_rectangle(
-            0.0,
-            horizon + (BANDS - 1 - i) as f32 * band,
-            width,
-            band + 1.0,
-            Color::new(floor * 1.05, floor, floor * 0.9, 1.0),
-        );
-    }
-    draw_rectangle(0.0, horizon - 1.0, width, 2.0, Color::new(0.0, 0.0, 0.0, 0.5));
-    let _ = height;
-}
-
-/// Draw one player's eyeball in vertical slices so walls can cut it in half.
-/// Returns false when every slice was hidden.
-#[allow(clippy::too_many_arguments)]
-fn draw_eyeball(
-    assets: &Assets,
-    zbuffer: &[f32],
-    columns: usize,
-    screen_x: f32,
-    horizon: f32,
-    size: f32,
-    distance: f32,
-    player: &PlayerState,
-) -> bool {
-    let left = screen_x - size;
-    let top = horizon - size;
-    let slices = ((size * 2.0 / COLUMN_WIDTH) as usize).max(1);
-    let shade = (1.0 / (1.0 + distance * distance * 0.035)).clamp(0.25, 1.0);
-    // A little colour per player so two eyeballs are told apart at a glance.
-    let tint = player_tint(player.id);
-    let mut visible = false;
-
-    for slice in 0..slices {
-        let x = left + slice as f32 * COLUMN_WIDTH;
-        if x + COLUMN_WIDTH < 0.0 || x > screen_width() {
+    for player in players.iter().filter(|p| p.id != my_id) {
+        let to_target = vec3(player.x, EYE_HEIGHT, player.y) - eye;
+        let distance = to_target.length();
+        if distance < 0.001 {
             continue;
         }
-        let column = (x / COLUMN_WIDTH) as usize;
-        if column >= columns || zbuffer[column] < distance - 0.12 {
-            continue; // behind a wall
+        // The sphere covers this half-angle from here; inside it is a hit.
+        let angular_radius = (EYE_RADIUS / distance).clamp(-1.0, 1.0).asin();
+        let angle = look.dot(to_target / distance).clamp(-1.0, 1.0).acos();
+        if angle > angular_radius {
+            continue;
         }
-        visible = true;
-        let u = slice as f32 / slices as f32 * assets.eye.width();
-        draw_texture_ex(
-            &assets.eye,
-            x,
-            top,
-            Color::new(tint.r * shade, tint.g * shade, tint.b * shade, 1.0),
-            DrawTextureParams {
-                dest_size: Some(vec2(COLUMN_WIDTH + 0.5, size * 2.0)),
-                source: Some(Rect::new(
-                    u,
-                    0.0,
-                    assets.eye.width() / slices as f32,
-                    assets.eye.height(),
-                )),
-                ..Default::default()
-            },
-        );
+        if !mfps::bot::line_of_sight(maze, (me.x, me.y), (player.x, player.y)) {
+            continue;
+        }
+        if best.is_none_or(|(_, d)| distance < d) {
+            best = Some((player.id, distance));
+        }
     }
-
-    if visible {
-        let label = format!("{} [{}]", player.name, player.health.max(0));
-        let text = measure_text(&label, None, 20, 1.0);
-        let bar_width = size.clamp(30.0, 160.0);
-        let bar_y = top - 22.0;
-        draw_rectangle(
-            screen_x - bar_width / 2.0,
-            bar_y,
-            bar_width,
-            6.0,
-            Color::new(0.0, 0.0, 0.0, 0.6),
-        );
-        draw_rectangle(
-            screen_x - bar_width / 2.0,
-            bar_y,
-            bar_width * (player.health.max(0) as f32 / 100.0),
-            6.0,
-            Color::new(0.9, 0.3, 0.3, 0.9),
-        );
-        draw_text(&label, screen_x - text.width / 2.0, bar_y - 6.0, 20.0, WHITE);
-    }
-    visible
+    best.map(|(id, _)| id)
 }
 
-/// Stable, well-separated colours from a player id.
+// ------------------------------------------------------------ 3D rendering
+
+/// Stamp every opponent into one mesh and draw it in a single call.
+fn draw_players(batch: &mut Mesh, model: &Model, players: &[PlayerState], my_id: u32) {
+    batch.vertices.clear();
+    batch.indices.clear();
+
+    for player in players.iter().filter(|p| p.id != my_id) {
+        // The sphere's iris looks along local -Z, so this yaw turns it onto
+        // the player's heading and you can see who is looking at you.
+        let yaw = -player.angle - std::f32::consts::FRAC_PI_2;
+        let transform = Mat4::from_scale_rotation_translation(
+            Vec3::splat(EYE_RADIUS),
+            Quat::from_rotation_y(yaw),
+            vec3(player.x, EYE_HEIGHT, player.y),
+        );
+        model.append_to(batch, transform, player_tint(player.id));
+    }
+
+    if !batch.vertices.is_empty() {
+        draw_mesh(batch);
+    }
+}
+
+/// Stable, well-separated colours from a player id, kept close to white so an
+/// eyeball still reads as an eyeball.
 fn player_tint(id: u32) -> Color {
-    // Kept close to white: the eyeball should still read as an eyeball, the
-    // tint is only there to tell two of them apart at a glance.
     const TINTS: [(f32, f32, f32); 6] = [
         (1.0, 1.0, 1.0),
         (1.0, 0.94, 0.90),
@@ -769,34 +656,73 @@ fn player_tint(id: u32) -> Color {
     Color::new(r, g, b, 1.0)
 }
 
-fn draw_weapon(assets: &Assets, width: f32, height: f32, walk: f32, recoil: f32, flash: f32) {
-    // Bottom right and fairly small: the corridor ahead is what matters, and a
-    // centred viewmodel hides exactly where opponents appear.
-    let scale = height * 0.32 / assets.gun.height();
-    let w = assets.gun.width() * scale;
-    let h = assets.gun.height() * scale;
-    let bob_x = walk.sin() * 8.0;
-    let bob_y = (walk * 2.0).cos() * 5.0;
-    let x = width - w * 0.86 + bob_x;
-    let y = height - h + bob_y + recoil * 22.0;
+/// Place the weapon model in front of the camera, bobbing with the walk.
+fn draw_weapon(batch: &mut Mesh, model: &Model, me: &Me, walk: f32, recoil: f32) {
+    let look = me.look();
+    let forward = vec3(look.x, 0.0, look.z).normalize_or_zero();
+    let right = forward.cross(Vec3::Y);
+    let up = Vec3::Y;
 
-    if flash > 0.0 {
-        // A short flare at the muzzle, plus a wash over the scene.
-        let muzzle = vec2(x + w * 0.42, y + h * 0.06);
-        draw_circle(muzzle.x, muzzle.y, 34.0, Color::new(1.0, 0.85, 0.35, 0.85));
-        draw_circle(muzzle.x, muzzle.y, 18.0, Color::new(1.0, 1.0, 0.8, 0.95));
-        draw_rectangle(0.0, 0.0, width, height, Color::new(1.0, 0.9, 0.5, 0.06));
-    }
-    draw_texture_ex(
-        &assets.gun,
-        x,
-        y,
-        WHITE,
-        DrawTextureParams {
-            dest_size: Some(vec2(w, h)),
-            ..Default::default()
-        },
+    let bob = vec2(walk.sin() * 0.006, (walk * 2.0).cos() * 0.004);
+    let origin = me.eye()
+        + forward * (GUN_FORWARD - recoil * 0.02)
+        + right * (GUN_RIGHT + bob.x)
+        - up * (GUN_DOWN - bob.y - recoil * 0.012);
+
+    // Columns map the model's axes onto the camera's: it is modelled with -Z
+    // forward, so local +Z becomes the camera's backward direction.
+    let basis = Mat4::from_cols(
+        (right * GUN_SCALE).extend(0.0),
+        (up * GUN_SCALE).extend(0.0),
+        (-look * GUN_SCALE).extend(0.0),
+        origin.extend(1.0),
     );
+
+    batch.vertices.clear();
+    batch.indices.clear();
+    model.append_to(batch, basis, WHITE);
+    draw_mesh(batch);
+}
+
+// ------------------------------------------------------------- 2D overlay
+
+/// Names and health bars float above opponents. They are drawn in screen space
+/// after the 3D pass, so the world position has to be projected by hand.
+fn draw_names(me: &Me, players: &[PlayerState], my_id: u32, width: f32, height: f32) {
+    let eye = me.eye();
+    let look = me.look();
+    let right = look.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(look).normalize_or_zero();
+    let tan_half = (FOV_Y / 2.0).tan();
+    let aspect = width / height;
+
+    for player in players.iter().filter(|p| p.id != my_id) {
+        let to_target = vec3(player.x, EYE_HEIGHT + EYE_RADIUS * 1.6, player.y) - eye;
+        let depth = to_target.dot(look);
+        if !(0.25..=22.0).contains(&depth) {
+            continue; // behind us, or too far to be worth the clutter
+        }
+        let sx = to_target.dot(right) / (depth * tan_half * aspect);
+        let sy = to_target.dot(up) / (depth * tan_half);
+        if sx.abs() > 1.0 || sy.abs() > 1.0 {
+            continue;
+        }
+        let x = (sx * 0.5 + 0.5) * width;
+        let y = (0.5 - sy * 0.5) * height;
+
+        let label = format!("{} [{}]", player.name, player.health.max(0));
+        let text = measure_text(&label, None, 20, 1.0);
+        let bar = (90.0 / depth).clamp(28.0, 150.0);
+        draw_rectangle(x - bar / 2.0, y, bar, 6.0, Color::new(0.0, 0.0, 0.0, 0.6));
+        draw_rectangle(
+            x - bar / 2.0,
+            y,
+            bar * (player.health.max(0) as f32 / 100.0),
+            6.0,
+            Color::new(0.9, 0.3, 0.3, 0.9),
+        );
+        draw_text(&label, x - text.width / 2.0, y - 6.0, 20.0, WHITE);
+    }
 }
 
 fn draw_crosshair(width: f32, height: f32, on_target: bool) {
@@ -825,7 +751,8 @@ fn draw_crosshair(width: f32, height: f32, on_target: bool) {
     }
 }
 
-/// Minimap: the whole maze, our position and the other players.
+/// Minimap: the whole maze, our position and the other players. Deliberately
+/// still 2D - it is a map, not part of the world.
 fn draw_minimap(maze: &Maze, me: &Me, players: &[PlayerState], my_id: u32) {
     let scale = (220.0 / maze.width as f32).min(220.0 / maze.height as f32);
     let (left, top) = (12.0, 12.0);
@@ -861,7 +788,8 @@ fn draw_minimap(maze: &Maze, me: &Me, players: &[PlayerState], my_id: u32) {
     }
     // Us: a dot, our heading, and the field of view we actually see.
     let (mx, my_) = (left + me.x * scale, top + me.y * scale);
-    for edge in [-FOV / 2.0, FOV / 2.0] {
+    let half_fov = (FOV_Y / 2.0).tan().atan() * 1.35;
+    for edge in [-half_fov, half_fov] {
         draw_line(
             mx,
             my_,
