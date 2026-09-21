@@ -3,8 +3,8 @@
 A multiplayer re-creation of [Maze Wars](https://en.wikipedia.org/wiki/Maze_War)
 (1974): first-person maze combat against other players rendered as the classic
 floating eyeballs. Written in Rust with a client-server architecture over
-**UDP** and a [macroquad](https://github.com/not-fl3/macroquad) raycasting
-renderer.
+**UDP** and a real-time **3D renderer** built on
+[macroquad](https://github.com/not-fl3/macroquad).
 
 ## Run
 
@@ -50,10 +50,20 @@ a frag.
 
 - **Minimap** (top left): the whole maze, your position and heading in green
   with your field of view drawn as a cone, everyone else in red.
-- **First-person view**: DDA raycasting over the maze grid — one textured
-  vertical wall stripe per 2-px column with distance shading, plus
-  depth-tested eyeball sprites for other players, sliced column by column so a
-  wall can hide half of an opponent. Name and health float above each one.
+- **First-person view**: real 3D geometry through a perspective camera. The
+  maze is built once into three meshes (walls, floor, ceiling) with the faces
+  between two wall cells culled at build time, so a level is three draw calls
+  no matter how big it is. Opponents are **3D spheres** — walk around one and
+  you see the far side of it, and its iris turns to face wherever that player
+  is looking, which is how you tell whether they have seen you. The depth
+  buffer sorts everything, so a wall hides part of an opponent for free.
+- **The weapon** is a 3D model placed in front of the camera each frame, with
+  walk bob and recoil. It sits closer to the eye than collision allows a wall
+  to get, so it never pokes through one.
+- **Aiming** is a real cone test against the opponent's sphere, backed by a
+  line-of-sight check: the crosshair has to actually be on them.
+- **Minimap and HUD stay 2D** on purpose: they are instruments, not part of
+  the world, and they are drawn after the 3D pass with the depth test off.
 - **FPS counter** (top right) — vsync is switched off on purpose so the number
   is the renderer's real throughput, not the monitor's refresh rate. It turns
   orange if it ever drops below 50.
@@ -132,14 +142,15 @@ One plain-text message per UDP datagram:
 | --------- | ------- | ------- |
 | C -> S | `JOIN name` | ask to join (server answers `WELCOME id level maze` or `FULL`) |
 | C -> S | `POS x y angle` | movement update, 20/s (wall positions rejected) |
-| C -> S | `SHOOT victim` | hit claim, validated server-side (range, self-shots) |
+| C -> S | `SHOOT victim` | hit claim, validated server-side (range, line of sight, self-shots) |
 | C -> S | `BYE` | leave |
 | S -> C | `WELCOME id level maze` | accepted, here is the whole maze |
 | S -> C | `STATE id:name:x:y:angle:health:score;...` | world broadcast, 20/s |
 | S -> C | `FULL` | no free slot |
 
 The server never trusts the client: a `POS` inside a wall is dropped, and a
-`SHOOT` is only honoured after the server checks the range and that the
+`SHOOT` is only honoured after the server checks the range, the **line of
+sight** (no shooting through walls, whatever the client claims) and that the
 shooter is not the victim. Damage, scoring and respawning are the server's
 decisions alone.
 
@@ -163,8 +174,13 @@ cargo test
   BFS reaches its target.
 - **Hosts**: save/load round-trip, alias resolution, default port, history cap,
   corrupt lines skipped.
-- **Assets**: the wall texture tiles seamlessly, the sprite is transparent at
-  its corners, generation is deterministic.
+- **Assets**: the wall texture tiles seamlessly, the eyeball texture is
+  seamless around the sphere and its iris is centred, generation is
+  deterministic.
+- **Geometry**: faces between two wall cells are culled, a lone wall block
+  emits exactly four faces, every mesh index is in range, no mesh can overflow
+  the 16-bit index limit at any level size, and transforms tint and translate
+  as expected.
 - **Network** (`tests/network.rs`): starts the real server binary and drives it
   over real UDP sockets — **12 clients connected at once** (the subject asks
   for 10), a 17th turned away with `FULL`, a leaving client dropped, movement
@@ -179,6 +195,7 @@ src/
   maze.rs       generation, validation, save/load
   protocol.rs   the UDP messages
   bot.rs        AI opponents (pathing, line of sight, aiming)
+  mesh3d.rs     the 3D geometry: maze meshes, the eyeball sphere, the weapon
   hosts.rs      server history with aliases
   launcher.rs   the graphical login screen
   assets.rs     procedurally generated textures, and the sound effects
@@ -190,7 +207,8 @@ mazes/          hand-made mazes
 tests/network.rs end-to-end UDP tests
 ```
 
-Art and sound are generated rather than downloaded: the wall, floor, eyeball
-and weapon textures are built pixel by pixel at startup, and the four sound
+Art, geometry and sound are all generated rather than downloaded: the wall,
+floor, ceiling and eyeball textures are built pixel by pixel at startup, the
+3D models are built vertex by vertex in `src/mesh3d.rs`, and the four sound
 effects are synthesised by `assets/make_sounds.py`. Nothing in the repository
 carries a third-party licence.
