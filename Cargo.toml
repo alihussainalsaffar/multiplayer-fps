@@ -16,8 +16,15 @@ path = "src/bin/client.rs"
 name = "server"
 path = "src/bin/server.rs"
 
+[[bin]]
+name = "editor"
+path = "src/bin/editor.rs"
+
 [dependencies]
-macroquad = "0.4"
+macroquad = { version = "0.4", features = ["audio"] }
 
 [profile.dev]
 opt-level = 1
+
+[profile.release]
+opt-level = 3
