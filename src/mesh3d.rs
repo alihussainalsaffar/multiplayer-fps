@@ -483,6 +483,67 @@ fn push_cap(model: &mut Model, ring: &[Vec3], z: f32, positive: bool, color: Col
 /// A low-poly first-person blaster: +X right, +Y up, -Z forward (the way it
 /// points), grip near the origin and muzzle at about -Z 0.5. Untextured, so
 /// all of the shading lives in the vertex colours.
+/// A tracer round: a bright elongated slug pointing along -Z, one unit long
+/// and centred on the origin, so the renderer can stretch and aim it freely.
+///
+/// Deliberately unlit - a bullet in flight is the brightest thing in a dark
+/// corridor, and shading it would only make it harder to see.
+pub fn bullet_model() -> Model {
+    let mut model = Model::new();
+    let core = Color::new(1.0, 0.95, 0.65, 1.0);
+    let glow = Color::new(1.0, 0.72, 0.25, 1.0);
+
+    // A thin bright core inside a slightly fatter, warmer sheath reads as a
+    // hot round rather than a grey stick.
+    push_unlit_prism(&mut model, 0.055, 1.0, 6, glow);
+    push_unlit_prism(&mut model, 0.028, 1.0, 6, core);
+    model
+}
+
+/// The flash where a shot lands: a small burst of crossed quads, unlit.
+pub fn impact_model() -> Model {
+    let mut model = Model::new();
+    let hot = Color::new(1.0, 0.88, 0.5, 1.0);
+    // Three mutually perpendicular quads: from any angle at least one of them
+    // faces the camera, which is enough for a flash that lasts a few frames.
+    for axis in 0..3 {
+        let (e1, e2) = match axis {
+            0 => (Vec3::X, Vec3::Y),
+            1 => (Vec3::Y, Vec3::Z),
+            _ => (Vec3::Z, Vec3::X),
+        };
+        model.push_quad([-e1 - e2, -e1 + e2, e1 + e2, e1 - e2].map(|v| v * 0.5), [hot; 4]);
+    }
+    model
+}
+
+/// A prism along Z that keeps its colour exactly, for things that glow.
+fn push_unlit_prism(model: &mut Model, radius: f32, length: f32, sides: usize, color: Color) {
+    let sides = sides.max(3);
+    let (front, back) = (-length * 0.5, length * 0.5);
+    let ring: Vec<Vec3> = (0..sides)
+        .map(|side| {
+            let angle = side as f32 / sides as f32 * std::f32::consts::TAU;
+            vec3(angle.cos() * radius, angle.sin() * radius, 0.0)
+        })
+        .collect();
+    for side in 0..sides {
+        let a = ring[side];
+        let b = ring[(side + 1) % sides];
+        model.push_quad(
+            [
+                vec3(a.x, a.y, front),
+                vec3(a.x, a.y, back),
+                vec3(b.x, b.y, back),
+                vec3(b.x, b.y, front),
+            ],
+            [color; 4],
+        );
+    }
+    push_cap(model, &ring, front, false, color);
+    push_cap(model, &ring, back, true, color);
+}
+
 pub fn gun_model() -> Model {
     let mut model = Model::new();
 
