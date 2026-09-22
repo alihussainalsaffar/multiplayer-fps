@@ -53,13 +53,19 @@ a frag.
 - **First-person view**: real 3D geometry through a perspective camera. The
   maze is built once into three meshes (walls, floor, ceiling) with the faces
   between two wall cells culled at build time, so a level is three draw calls
-  no matter how big it is. Opponents are **3D spheres** — walk around one and
-  you see the far side of it, and its iris turns to face wherever that player
-  is looking, which is how you tell whether they have seen you. The depth
-  buffer sorts everything, so a wall hides part of an opponent for free.
-- **The weapon** is a 3D model placed in front of the camera each frame, with
-  walk bob and recoil. It sits closer to the eye than collision allows a wall
-  to get, so it never pokes through one.
+  no matter how big it is. The depth buffer sorts everything, so a wall hides
+  part of an opponent for free.
+- **Opponents are humanoid 3D models** (Kenney's CC0 blocky character) that
+  turn to face the way that player is heading, so you can tell at a glance
+  whether one has seen you. Their name and health float above them.
+- **The weapon** is a CC0 blaster model placed in front of the camera each
+  frame, with walk bob and recoil. It sits closer to the eye than collision
+  allows a wall to get, so it never pokes through one.
+- **Shots are visible.** Every trigger pull spawns a tracer that travels at 34
+  tiles/s and bursts where it lands. The server broadcasts each shot, so you
+  see other players' fire and hear it, quieter the further away it was — not
+  just your own. Damage itself is still resolved instantly and server-side;
+  the tracer is what everyone watches.
 - **Aiming** is a real cone test against the opponent's sphere, backed by a
   line-of-sight check: the crosshair has to actually be on them.
 - **Minimap and HUD stay 2D** on purpose: they are instruments, not part of
@@ -142,10 +148,11 @@ One plain-text message per UDP datagram:
 | --------- | ------- | ------- |
 | C -> S | `JOIN name` | ask to join (server answers `WELCOME id level maze` or `FULL`) |
 | C -> S | `POS x y angle` | movement update, 20/s (wall positions rejected) |
-| C -> S | `SHOOT victim` | hit claim, validated server-side (range, line of sight, self-shots) |
+| C -> S | `SHOOT victim` | fired; `0` means at nothing. Hits validated server-side (range, line of sight, self-shots) |
 | C -> S | `BYE` | leave |
 | S -> C | `WELCOME id level maze` | accepted, here is the whole maze |
 | S -> C | `STATE id:name:x:y:angle:health:score;...` | world broadcast, 20/s |
+| S -> C | `FIRE shooter` | somebody fired, so every client can draw the tracer |
 | S -> C | `FULL` | no free slot |
 
 The server never trusts the client: a `POS` inside a wall is dropped, and a
@@ -177,6 +184,9 @@ cargo test
 - **Assets**: the wall texture tiles seamlessly, the eyeball texture is
   seamless around the sphere and its iris is centred, generation is
   deterministic.
+- **OBJ loader**: all four face reference forms, negative indices, n-gon
+  triangulation, material colours, vertex de-duplication, and a bad index
+  reported as an error rather than a panic.
 - **Geometry**: faces between two wall cells are culled, a lone wall block
   emits exactly four faces, every mesh index is in range, no mesh can overflow
   the 16-bit index limit at any level size, and transforms tint and translate
@@ -195,7 +205,8 @@ src/
   maze.rs       generation, validation, save/load
   protocol.rs   the UDP messages
   bot.rs        AI opponents (pathing, line of sight, aiming)
-  mesh3d.rs     the 3D geometry: maze meshes, the eyeball sphere, the weapon
+  mesh3d.rs     the 3D geometry: maze meshes and the generated fallbacks
+  obj.rs        a Wavefront OBJ/MTL loader, written here rather than pulled in
   hosts.rs      server history with aliases
   launcher.rs   the graphical login screen
   assets.rs     procedurally generated textures, and the sound effects
@@ -203,12 +214,28 @@ src/
   bin/client.rs the renderer and the player
   bin/editor.rs the maze editor
 assets/         generated WAV sound effects + the script that makes them
+assets/models/  the downloaded CC0 models, with CREDITS.md
 mazes/          hand-made mazes
 tests/network.rs end-to-end UDP tests
 ```
 
-Art, geometry and sound are all generated rather than downloaded: the wall,
-floor, ceiling and eyeball textures are built pixel by pixel at startup, the
-3D models are built vertex by vertex in `src/mesh3d.rs`, and the four sound
-effects are synthesised by `assets/make_sounds.py`. Nothing in the repository
-carries a third-party licence.
+## Assets
+
+The character, weapon and projectile models in `assets/models/` are
+third-party art by [Kenney](https://kenney.nl), released under **CC0 1.0
+Universal** (public domain). `assets/models/CREDITS.md` records, for each file,
+the pack it came from, the exact download URL, the author, the licence, and
+what was changed. CC0 does not require attribution; it is given anyway.
+
+They are loaded by `src/obj.rs`, a Wavefront OBJ/MTL parser written for this
+project — macroquad has no model loader and adding a crate for one was not
+worth it for a format this simple.
+
+Everything else is generated rather than downloaded: the wall, floor, ceiling
+and eyeball textures are built pixel by pixel at startup, the maze geometry and
+the fallback models are built vertex by vertex in `src/mesh3d.rs`, and the four
+sound effects are synthesised by `assets/make_sounds.py`.
+
+If `assets/models/` is missing the game still runs — it falls back to the
+generated models, so a bare checkout is never broken by a missing asset. Run
+the client from the repository root so the relative paths resolve.
