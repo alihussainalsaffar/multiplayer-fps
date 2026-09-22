@@ -15,6 +15,10 @@ const TICK: Duration = Duration::from_millis(50); // 20 broadcasts per second
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const SHOT_DAMAGE: i32 = 34;
 const SHOT_RANGE: f32 = 25.0;
+/// The weapon's rate of fire, and the floor between two accepted shots from
+/// one player. Every shot is broadcast to everyone, so an unlimited `SHOOT`
+/// spammer would be an amplifier: one datagram in, one per client out.
+const SHOT_INTERVAL: Duration = Duration::from_millis(150);
 /// One human seat is always kept free, whatever `--bots` asks for.
 const MAX_BOTS: usize = MAX_PLAYERS - 1;
 
@@ -45,6 +49,31 @@ struct Player {
     bot: Option<Bot>,
 }
 
+/// Per-player rate limiter for shots. Kept free of any socket so the policy
+/// can be tested on its own with a made-up clock.
+#[derive(Default)]
+struct ShotClock {
+    last_shot: HashMap<u32, Instant>,
+}
+
+impl ShotClock {
+    /// True if this player may fire now, in which case the shot is recorded.
+    fn allow(&mut self, player: u32, now: Instant) -> bool {
+        if let Some(&last) = self.last_shot.get(&player) {
+            if now.duration_since(last) < SHOT_INTERVAL {
+                return false;
+            }
+        }
+        self.last_shot.insert(player, now);
+        true
+    }
+
+    /// Ids are never reused, so a departed player's entry is pure leak.
+    fn forget(&mut self, player: u32) {
+        self.last_shot.remove(&player);
+    }
+}
+
 /// Everything the game owns. Players are keyed by id so bots and humans live
 /// in the same table; humans are found back from their socket address.
 struct World {
@@ -52,6 +81,7 @@ struct World {
     by_address: HashMap<SocketAddr, u32>,
     next_id: u32,
     spawn_seed: u64,
+    shot_clock: ShotClock,
 }
 
 struct Options {
@@ -92,6 +122,7 @@ fn main() {
         by_address: HashMap::new(),
         next_id: 1,
         spawn_seed: 0x1234_5678,
+        shot_clock: ShotClock::default(),
     };
     spawn_bots(&mut world, &maze, options.bots);
 
@@ -121,7 +152,8 @@ fn main() {
         // Drop silent clients; bots have no address and stay forever.
         let now = Instant::now();
         let by_address = &mut world.by_address;
-        world.players.retain(|_, player| {
+        let shot_clock = &mut world.shot_clock;
+        world.players.retain(|id, player| {
             let Some(address) = player.address else {
                 return true;
             };
@@ -129,6 +161,7 @@ fn main() {
             if !alive {
                 println!("timeout: {} ({address})", player.state.name);
                 by_address.remove(&address);
+                shot_clock.forget(*id);
             }
             alive
         });
@@ -137,16 +170,12 @@ fn main() {
         let elapsed = now.duration_since(last_broadcast);
         if elapsed >= TICK {
             last_broadcast = now;
-            tick_bots(&mut world, &maze, elapsed.as_secs_f32());
+            tick_bots(&mut world, &maze, elapsed.as_secs_f32(), &socket);
             let state = ServerMessage::State {
                 players: world.players.values().map(|p| p.state.clone()).collect(),
             }
             .encode();
-            for player in world.players.values() {
-                if let Some(address) = player.address {
-                    let _ = socket.send_to(state.as_bytes(), address);
-                }
-            }
+            broadcast(&socket, &world, &state);
         }
 
         std::thread::sleep(Duration::from_millis(2));
@@ -184,7 +213,7 @@ fn spawn_bots(world: &mut World, maze: &Maze, count: usize) {
 
 /// Run every bot brain for one tick and feed the results through the same
 /// validation a human client's `POS` and `SHOOT` would go through.
-fn tick_bots(world: &mut World, maze: &Maze, dt: f32) {
+fn tick_bots(world: &mut World, maze: &Maze, dt: f32, socket: &UdpSocket) {
     if !world.players.values().any(|p| p.bot.is_some()) {
         return;
     }
@@ -209,9 +238,51 @@ fn tick_bots(world: &mut World, maze: &Maze, dt: f32) {
             shots.push((player.state.id, victim));
         }
     }
-    // Resolved after the loop: scoring needs the whole table mutably.
+    // Resolved after the loop: scoring needs the whole table mutably. A bot
+    // goes through fire_shot like a human, so its tracer is broadcast too.
+    let now = Instant::now();
     for (shooter, victim) in shots {
-        resolve_shot(world, shooter, victim, maze);
+        fire_shot(world, socket, shooter, victim, maze, now);
+    }
+}
+
+/// Send one already-encoded message to every connected client. Bots have no
+/// address, so they are skipped.
+fn broadcast(socket: &UdpSocket, world: &World, message: &str) {
+    for player in world.players.values() {
+        if let Some(address) = player.address {
+            let _ = socket.send_to(message.as_bytes(), address);
+        }
+    }
+}
+
+/// A trigger pull from anyone: rate limit it, show it to everybody, then let
+/// the damage rules decide whether it hit. `victim == 0` is a declared miss.
+///
+/// The FIRE goes out here rather than on the next tick: a tracer that lags the
+/// bang by up to 50ms is a tracer that starts behind the muzzle.
+fn fire_shot(
+    world: &mut World,
+    socket: &UdpSocket,
+    shooter_id: u32,
+    victim_id: u32,
+    maze: &Maze,
+    now: Instant,
+) {
+    if !world.players.contains_key(&shooter_id) {
+        return;
+    }
+    if !world.shot_clock.allow(shooter_id, now) {
+        return; // faster than the weapon fires: dropped, silently
+    }
+    // Everyone sees the shot, the shooter included, hit or miss.
+    let fire = ServerMessage::Fire {
+        shooter: shooter_id,
+    }
+    .encode();
+    broadcast(socket, world, &fire);
+    if victim_id != 0 {
+        resolve_shot(world, shooter_id, victim_id, maze);
     }
 }
 
@@ -286,14 +357,16 @@ fn handle_message(
             let Some(shooter_id) = known else {
                 return;
             };
+            let now = Instant::now();
             if let Some(shooter) = world.players.get_mut(&shooter_id) {
-                shooter.last_seen = Instant::now();
+                shooter.last_seen = now;
             }
-            resolve_shot(world, shooter_id, victim, maze);
+            fire_shot(world, socket, shooter_id, victim, maze, now);
         }
         ClientMessage::Bye => {
             if let Some(id) = known {
                 world.by_address.remove(&from);
+                world.shot_clock.forget(id);
                 if let Some(player) = world.players.remove(&id) {
                     println!("bye: {}", player.state.name);
                 }
@@ -302,7 +375,8 @@ fn handle_message(
     }
 }
 
-/// One shot, whoever fired it: range check, damage, respawn and scoring.
+/// The damage half of a shot: range check, line of sight, respawn and scoring.
+/// Only ever called with a real victim id; a miss stops at `fire_shot`.
 fn resolve_shot(world: &mut World, shooter_id: u32, victim_id: u32, maze: &Maze) {
     if shooter_id == victim_id {
         return; // no self-frags
@@ -426,4 +500,49 @@ fn parse_args() -> Options {
         }
     }
     options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_shot_inside_the_interval_is_refused() {
+        let mut clock = ShotClock::default();
+        let start = Instant::now();
+        assert!(clock.allow(1, start));
+        assert!(!clock.allow(1, start));
+        assert!(!clock.allow(1, start + SHOT_INTERVAL / 2));
+        assert!(!clock.allow(1, start + SHOT_INTERVAL - Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_shot_after_the_interval_is_accepted() {
+        let mut clock = ShotClock::default();
+        let start = Instant::now();
+        assert!(clock.allow(1, start));
+        assert!(clock.allow(1, start + SHOT_INTERVAL));
+        // And the accepted shot restarts the window, it does not slide back.
+        assert!(!clock.allow(1, start + SHOT_INTERVAL + Duration::from_millis(10)));
+        assert!(clock.allow(1, start + SHOT_INTERVAL * 2));
+    }
+
+    #[test]
+    fn each_player_has_their_own_window() {
+        let mut clock = ShotClock::default();
+        let start = Instant::now();
+        assert!(clock.allow(1, start));
+        assert!(clock.allow(2, start), "one spammer must not mute the others");
+        assert!(!clock.allow(1, start));
+        assert!(!clock.allow(2, start));
+    }
+
+    #[test]
+    fn a_forgotten_player_starts_fresh() {
+        let mut clock = ShotClock::default();
+        let start = Instant::now();
+        assert!(clock.allow(7, start));
+        clock.forget(7);
+        assert!(clock.allow(7, start));
+    }
 }
