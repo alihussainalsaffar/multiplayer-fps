@@ -1,7 +1,11 @@
 //! The UDP wire protocol: one plain-text message per datagram.
 //!
 //! Client -> server: `JOIN name`, `POS x y angle`, `SHOOT victim`, `BYE`
-//! Server -> client: `WELCOME id level maze`, `STATE players`, `FULL`
+//! Server -> client: `WELCOME id level maze`, `STATE players`, `FIRE shooter`,
+//! `FULL`
+//!
+//! `SHOOT 0` means "fired at nothing": ids start at 1, so 0 is free and a miss
+//! still reaches the server, which is what lets everyone see the tracer.
 
 pub const DEFAULT_PORT: u16 = 34254;
 pub const MAX_PLAYERS: usize = 16;
@@ -29,6 +33,9 @@ pub struct PlayerState {
 pub enum ServerMessage {
     Welcome { id: u32, level: u32, maze: String },
     State { players: Vec<PlayerState> },
+    /// Someone pulled the trigger; the client draws a tracer from their muzzle.
+    /// Sent on every accepted shot, hit or miss, so a miss is visible too.
+    Fire { shooter: u32 },
     Full,
 }
 
@@ -90,6 +97,7 @@ impl ServerMessage {
                     .collect();
                 format!("STATE {}", body.join(";"))
             }
+            ServerMessage::Fire { shooter } => format!("FIRE {shooter}"),
             ServerMessage::Full => "FULL".to_string(),
         }
     }
@@ -126,6 +134,9 @@ impl ServerMessage {
                 }
                 Some(ServerMessage::State { players })
             }
+            "FIRE" => Some(ServerMessage::Fire {
+                shooter: parts.next()?.trim().parse().ok()?,
+            }),
             "FULL" => Some(ServerMessage::Full),
             _ => None,
         }
@@ -176,6 +187,7 @@ mod tests {
                 }],
             },
             ServerMessage::State { players: vec![] },
+            ServerMessage::Fire { shooter: 5 },
             ServerMessage::Full,
         ];
         for message in messages {
@@ -189,5 +201,29 @@ mod tests {
         assert!(ClientMessage::decode("HACK the planet").is_none());
         assert!(ClientMessage::decode("JOIN ").is_none());
         assert!(ServerMessage::decode("STATE 1:only:three").is_none());
+    }
+
+    #[test]
+    fn fire_roundtrips_on_the_wire() {
+        let message = ServerMessage::Fire { shooter: 12 };
+        assert_eq!(message.encode(), "FIRE 12");
+        assert_eq!(ServerMessage::decode("FIRE 12"), Some(message));
+    }
+
+    #[test]
+    fn shoot_at_nothing_decodes_as_victim_zero() {
+        // The client sends SHOOT 0 on a miss so the server still broadcasts it.
+        assert_eq!(
+            ClientMessage::decode("SHOOT 0"),
+            Some(ClientMessage::Shoot { victim: 0 })
+        );
+    }
+
+    #[test]
+    fn a_broken_fire_is_rejected_without_panicking() {
+        assert!(ServerMessage::decode("FIRE").is_none());
+        assert!(ServerMessage::decode("FIRE ").is_none());
+        assert!(ServerMessage::decode("FIRE nobody").is_none());
+        assert!(ServerMessage::decode("FIRE -1").is_none());
     }
 }
