@@ -3,14 +3,15 @@
 //! window: a real 3D renderer, a minimap and a frame-rate display.
 //!
 //! The world is drawn as actual geometry through macroquad's `Camera3D`, so
-//! the depth buffer sorts walls against players for free and opponents are
-//! spheres you can walk around rather than flat sprites.
+//! the depth buffer sorts walls against players for free. Opponents and the
+//! weapon are 3D models loaded from `assets/models`, and every shot spawns a
+//! tracer that each player can see, not just the one who pulled the trigger.
 
 use std::io::{self, Write as _};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
-use macroquad::audio::{play_sound_once, Sound};
+use macroquad::audio::{play_sound, play_sound_once, PlaySoundParams, Sound};
 use macroquad::models::Mesh;
 use macroquad::prelude::*;
 
@@ -18,13 +19,17 @@ use mfps::assets::Assets;
 use mfps::hosts::History;
 use mfps::launcher;
 use mfps::maze::Maze;
-use mfps::mesh3d::{self, Model, EYE_HEIGHT};
+use mfps::mesh3d::{self, Model, EYE_HEIGHT, WALL_HEIGHT};
+use mfps::obj;
 use mfps::protocol::*;
 
 const FOV_Y: f32 = 1.05; // vertical field of view, radians
 const MOVE_SPEED: f32 = 3.2; // tiles per second
 const TURN_SPEED: f32 = 2.6; // radians per second
 const MOUSE_SENSITIVITY: f32 = 2.6;
+/// Any single-frame mouse delta bigger than this is the cursor being warped
+/// back to the centre by the grab, not the player moving their hand.
+const MOUSE_WARP_JUMP: f32 = 0.12;
 const PITCH_LIMIT: f32 = 0.9;
 const PLAYER_RADIUS: f32 = 0.22;
 /// The eyeball's radius in world units, used for drawing and for aiming.
@@ -32,13 +37,30 @@ const EYE_RADIUS: f32 = 0.22;
 const POSITION_RATE: Duration = Duration::from_millis(50);
 const BANNER_TIME: f32 = 2.0;
 
+/// How tall an opponent stands, and how far up their gun sits.
+const PLAYER_HEIGHT: f32 = 0.78;
+const MUZZLE_HEIGHT: f32 = 0.55;
+
+/// Damage is hitscan, so the tracer is pure spectacle and its speed is chosen
+/// to be *seen*: at 34 tiles/s a shot at a nearby wall lived 60ms, which is
+/// under two frames at 30fps and invisible to a player.
+const BULLET_SPEED: f32 = 16.0;
+const BULLET_LENGTH: f32 = 0.72;
+/// Scaled separately from the length: at the same scale the dart is a fat
+/// lozenge that fills the view on the first frame after the muzzle.
+const BULLET_WIDTH: f32 = 0.12;
+/// Long enough to register: a point-blank shot is all impact and no flight.
+const IMPACT_TIME: f32 = 0.3;
+/// Matches the server's SHOT_RANGE, so a tracer stops where damage stops.
+const BULLET_RANGE: f32 = 25.0;
+
 /// The weapon sits closer to the camera than a wall can ever be: collision
 /// keeps the player's centre at least PLAYER_RADIUS from any wall face, so a
 /// muzzle inside that radius never pokes through one.
-const GUN_SCALE: f32 = 0.26;
-const GUN_FORWARD: f32 = 0.035;
-const GUN_RIGHT: f32 = 0.055;
-const GUN_DOWN: f32 = 0.045;
+const GUN_SCALE: f32 = 0.085;
+const GUN_FORWARD: f32 = 0.15;
+const GUN_RIGHT: f32 = 0.038;
+const GUN_DOWN: f32 = 0.038;
 
 fn main() {
     let gui = parse_args();
@@ -283,6 +305,197 @@ fn connect(address: &str, name: &str) -> Result<Connection, String> {
 
 // ----------------------------------------------------------------- game loop
 
+/// A tracer in flight. Damage is still resolved server-side the instant the
+/// shot is taken; this is purely what everyone sees.
+struct Bullet {
+    from: Vec3,
+    dir: Vec3,
+    travelled: f32,
+    range: f32,
+}
+
+impl Bullet {
+    /// Work out where this shot stops: the first wall, the floor or ceiling if
+    /// it was fired at an angle, or the weapon's range, whichever comes first.
+    fn new(maze: &Maze, from: Vec3, dir: Vec3) -> Bullet {
+        let dir = dir.normalize_or_zero();
+        let mut range = BULLET_RANGE;
+
+        // The grid cast is horizontal, so convert that distance into a
+        // distance along a ray that may be pitched up or down.
+        let horizontal = vec2(dir.x, dir.z);
+        if horizontal.length() > 1e-4 {
+            let flat = horizontal.normalize();
+            let wall = wall_distance(maze, vec2(from.x, from.z), flat);
+            range = range.min(wall / horizontal.length());
+        }
+        if dir.y.abs() > 1e-4 {
+            let plane = if dir.y < 0.0 { 0.0 } else { WALL_HEIGHT };
+            range = range.min((plane - from.y) / dir.y);
+        }
+
+        Bullet {
+            from,
+            dir,
+            travelled: 0.0,
+            range: range.max(0.05),
+        }
+    }
+}
+
+/// The flash where a tracer stopped.
+struct Impact {
+    at: Vec3,
+    age: f32,
+}
+
+/// Distance from `from` to the first wall along `dir`, by DDA over the grid.
+fn wall_distance(maze: &Maze, from: Vec2, dir: Vec2) -> f32 {
+    let mut cell = ivec2(from.x.floor() as i32, from.y.floor() as i32);
+    let step = ivec2(
+        if dir.x < 0.0 { -1 } else { 1 },
+        if dir.y < 0.0 { -1 } else { 1 },
+    );
+    // How far along the ray one whole cell of travel costs on each axis.
+    let delta = vec2(
+        if dir.x == 0.0 { f32::MAX } else { (1.0 / dir.x).abs() },
+        if dir.y == 0.0 { f32::MAX } else { (1.0 / dir.y).abs() },
+    );
+    let mut side = vec2(
+        if dir.x < 0.0 {
+            (from.x - cell.x as f32) * delta.x
+        } else {
+            (cell.x as f32 + 1.0 - from.x) * delta.x
+        },
+        if dir.y < 0.0 {
+            (from.y - cell.y as f32) * delta.y
+        } else {
+            (cell.y as f32 + 1.0 - from.y) * delta.y
+        },
+    );
+
+    for _ in 0..256 {
+        let travelled = if side.x < side.y {
+            cell.x += step.x;
+            let d = side.x;
+            side.x += delta.x;
+            d
+        } else {
+            cell.y += step.y;
+            let d = side.y;
+            side.y += delta.y;
+            d
+        };
+        if maze.is_wall(cell.x, cell.y) {
+            return travelled;
+        }
+    }
+    BULLET_RANGE
+}
+
+/// Where our own shots leave the weapon.
+///
+/// Offset well out to the right and down, onto the muzzle of the weapon we can
+/// actually see. A tracer started at the eye travels straight down the view
+/// axis and is just a dot behind the crosshair; started at the gun it visibly
+/// crosses the screen towards the crosshair, which is the whole point of it.
+fn muzzle_point(me: &Me) -> Vec3 {
+    let look = me.look();
+    let forward = vec3(look.x, 0.0, look.z).normalize_or_zero();
+    let right = forward.cross(Vec3::Y);
+    me.eye() + look * 0.30 + right * 0.16 - Vec3::Y * 0.11
+}
+
+/// A downloaded model plus the texture its material referenced.
+struct Art {
+    model: Model,
+    texture: Option<Texture2D>,
+}
+
+/// Read an OBJ and its MTL, and load whatever texture the MTL points at.
+/// `None` on any failure, which is the signal to fall back to a generated
+/// model, so the game still runs from a checkout with no models in it.
+async fn load_art(name: &str) -> Option<Art> {
+    let obj_path = format!("assets/models/{name}.obj");
+    let Ok(source) = load_string(&obj_path).await else {
+        println!("no model at {obj_path}, using the generated one");
+        return None;
+    };
+    let material = load_string(&format!("assets/models/{name}.mtl")).await.ok();
+
+    let loaded = match obj::load(&source, material.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("cannot use {obj_path}: {error}");
+            return None;
+        }
+    };
+
+    // These models carry their colour in a palette atlas, so nearest filtering
+    // keeps neighbouring palette cells from bleeding into each other.
+    let mut texture = None;
+    if let Some(file) = loaded.info.textures.first() {
+        match load_texture(&format!("assets/models/{file}")).await {
+            Ok(image) => {
+                image.set_filter(FilterMode::Nearest);
+                texture = Some(image);
+            }
+            Err(error) => eprintln!("cannot load the texture for {name}: {error}"),
+        }
+    }
+    println!("loaded {obj_path}: {} triangles", loaded.info.triangles);
+    Some(Art {
+        model: loaded.model,
+        texture,
+    })
+}
+
+/// Bake a transform into a model once, at load time.
+fn pre_transform(model: &mut Model, transform: Mat4) {
+    for vertex in &mut model.vertices {
+        vertex.position = transform.transform_point3(vertex.position);
+    }
+}
+
+fn bounds(model: &Model) -> (Vec3, Vec3) {
+    let mut min = Vec3::splat(f32::MAX);
+    let mut max = Vec3::splat(f32::MIN);
+    for vertex in &model.vertices {
+        min = min.min(vertex.position);
+        max = max.max(vertex.position);
+    }
+    (min, max)
+}
+
+/// Turn a prop by `spin`, then centre it and scale it so its longest axis
+/// measures `size`. The props are modelled on their author's axes - the
+/// blaster points +Z, the dart runs along +Y - and this puts both onto ours.
+fn fit_prop(model: &mut Model, size: f32, spin: Quat) {
+    pre_transform(model, Mat4::from_quat(spin));
+    let (min, max) = bounds(model);
+    let extent = max - min;
+    let longest = extent.x.max(extent.y).max(extent.z).max(1e-4);
+    let centre = (min + max) * 0.5;
+    pre_transform(
+        model,
+        Mat4::from_scale(Vec3::splat(size / longest)) * Mat4::from_translation(-centre),
+    );
+}
+
+/// Stand a figure on the floor, centred on x/z, exactly `height` tall.
+fn fit_figure(model: &mut Model, height: f32) {
+    let (min, max) = bounds(model);
+    let extent = max - min;
+    let scale = height / extent.y.max(1e-4);
+    let centre = (min + max) * 0.5;
+    pre_transform(
+        model,
+        Mat4::from_scale(Vec3::splat(scale))
+            * Mat4::from_translation(vec3(-centre.x, -min.y, -centre.z)),
+    );
+}
+
+
 struct Me {
     x: f32,
     y: f32,
@@ -328,18 +541,72 @@ async fn game(connection: Connection) {
     let mut ceiling = mesh3d::ceiling_mesh(&maze);
     ceiling.texture = Some(assets.ceiling.clone());
 
-    let eye_model = mesh3d::sphere_model(14, 22);
-    let gun_model = mesh3d::gun_model();
+    // Downloaded models where we have them, generated ones where we do not, so
+    // the game still runs from a checkout without the assets.
+    let character = load_art("character").await;
+    let blaster = load_art("weapon").await;
+    let dart = load_art("bullet").await;
+
+    let humanoid = character.is_some();
+    let (player_model, player_texture) = match character {
+        Some(mut art) => {
+            // The figure is modelled facing +Z - its left limbs sit at +X,
+            // which with Y up puts its front at +Z - and everything here
+            // points -Z, so turn it around once at load time.
+            pre_transform(
+                &mut art.model,
+                Mat4::from_rotation_y(std::f32::consts::PI),
+            );
+            fit_figure(&mut art.model, PLAYER_HEIGHT);
+            (art.model, art.texture)
+        }
+        None => (mesh3d::sphere_model(14, 22), Some(assets.eye_sphere.clone())),
+    };
+    let (gun_model, gun_texture) = match blaster {
+        // The blaster's muzzle is its +Z end - that end is a clean octagonal
+        // tip, while -Z carries the rear notch - and everything here points
+        // -Z, so turn it around.
+        Some(mut art) => {
+            fit_prop(&mut art.model, 1.0, Quat::from_rotation_y(std::f32::consts::PI));
+            (art.model, art.texture)
+        }
+        None => (mesh3d::gun_model(), None),
+    };
+    let (bullet_model, bullet_texture) = match dart {
+        // The dart runs along +Y; lay it down to fly along -Z.
+        Some(mut art) => {
+            fit_prop(
+                &mut art.model,
+                1.0,
+                Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            );
+            (art.model, art.texture)
+        }
+        None => (mesh3d::bullet_model(), None),
+    };
+    let impact_model = mesh3d::impact_model();
     // Every opponent goes into one batch, so all of them cost a single call.
     let mut eye_batch = Mesh {
         vertices: Vec::new(),
         indices: Vec::new(),
-        texture: Some(assets.eye_sphere.clone()),
+        texture: player_texture,
+    };
+    // One texture per mesh, so the tracers and their impact flashes - which
+    // are untextured - have to be two batches.
+    let mut tracer_batch = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        texture: bullet_texture,
+    };
+    let mut impact_batch = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        texture: None,
     };
     let mut gun_batch = Mesh {
         vertices: Vec::new(),
         indices: Vec::new(),
-        texture: None,
+        texture: gun_texture,
     };
 
     // Everyone the server knows about, including ourselves.
@@ -361,6 +628,8 @@ async fn game(connection: Connection) {
     let mut step_timer = 0.0f32;
     let mut last_position_sent = Instant::now();
     let mut buffer = [0u8; 65536];
+    let mut bullets: Vec<Bullet> = Vec::new();
+    let mut impacts: Vec<Impact> = Vec::new();
 
     // Mouse look is the comfortable way to aim; Escape hands the cursor back.
     let mut mouse_look = true;
@@ -373,7 +642,21 @@ async fn game(connection: Connection) {
         // ---------------------------------------------------------- network
         while let Ok(length) = socket.recv(&mut buffer) {
             let text = std::str::from_utf8(&buffer[..length]).unwrap_or("");
-            if let Some(ServerMessage::State { players: state }) = ServerMessage::decode(text) {
+            match ServerMessage::decode(text) {
+                // Somebody else fired: show their tracer. Our own shot was
+                // already drawn when we pulled the trigger, so skip the echo.
+                Some(ServerMessage::Fire { shooter }) if shooter != my_id => {
+                    if let Some(player) = players.iter().find(|p| p.id == shooter) {
+                        let (sin, cos) = player.angle.sin_cos();
+                        let from = vec3(player.x, MUZZLE_HEIGHT, player.y);
+                        let dir = vec3(cos, 0.0, sin);
+                        bullets.push(Bullet::new(&maze, from, dir));
+                        let distance = (from - me.eye()).length();
+                        play_at(&assets.shoot, distance);
+                    }
+                    continue;
+                }
+                Some(ServerMessage::State { players: state }) => {
                 if let Some(mine) = state.iter().find(|p| p.id == my_id) {
                     if !spawned {
                         // First state: adopt the server spawn point.
@@ -407,7 +690,9 @@ async fn game(connection: Connection) {
                     last_health = mine.health;
                     last_score = mine.score;
                 }
-                players = state;
+                    players = state;
+                }
+                _ => {}
             }
         }
 
@@ -426,8 +711,15 @@ async fn game(connection: Connection) {
             // mouse_delta_position is in normalised screen units and already
             // frame-relative, so it must not be scaled by dt.
             let delta = mouse_delta_position();
-            me.angle -= delta.x * MOUSE_SENSITIVITY;
-            me.pitch = (me.pitch + delta.y * MOUSE_SENSITIVITY).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+            // Grabbing the cursor warps it back to the middle, and each warp
+            // reports as one huge delta. Real movement between two frames at
+            // this frame rate is tiny, so anything this big is a warp, not the
+            // player, and following it made the view drift to the floor.
+            if delta.length() < MOUSE_WARP_JUMP {
+                me.angle -= delta.x * MOUSE_SENSITIVITY;
+                me.pitch =
+                    (me.pitch + delta.y * MOUSE_SENSITIVITY).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+            }
         }
 
         let (mut forward, mut strafe) = (0.0f32, 0.0f32);
@@ -483,16 +775,46 @@ async fn game(connection: Connection) {
         let target = aim(&maze, &me, &players, my_id);
 
         if (is_key_pressed(KeyCode::Space) || is_mouse_button_pressed(MouseButton::Left))
-            && mouse_look {
-                play(&assets.shoot);
-                muzzle_flash = 0.07;
-                recoil = 1.0;
-                if let Some(victim) = target {
-                    let _ = socket.send(ClientMessage::Shoot { victim }.encode().as_bytes());
-                }
+            && mouse_look
+        {
+            play(&assets.shoot);
+            muzzle_flash = 0.07;
+            recoil = 1.0;
+            // Victim 0 means "hit nothing": the server still broadcasts the
+            // shot so everyone sees the tracer, it just deals no damage.
+            let victim = target.unwrap_or(0);
+            let _ = socket.send(ClientMessage::Shoot { victim }.encode().as_bytes());
+            // Drawn straight away rather than waiting for the echo, so our own
+            // shot never feels like it lags behind the trigger.
+            let muzzle = muzzle_point(&me);
+            let mut shot = Bullet::new(&maze, muzzle, me.look());
+            // On a hit the tracer should stop on the target, not sail through
+            // them to the wall behind.
+            if let Some(hit) = target.and_then(|id| players.iter().find(|p| p.id == id)) {
+                shot.range = shot
+                    .range
+                    .min((vec3(hit.x, MUZZLE_HEIGHT, hit.y) - muzzle).length());
             }
+            bullets.push(shot);
+        }
         muzzle_flash = (muzzle_flash - dt).max(0.0);
         recoil = (recoil - dt * 4.0).max(0.0);
+
+        // A tracer that reaches its range leaves a flash behind it.
+        for bullet in &mut bullets {
+            bullet.travelled += BULLET_SPEED * dt;
+            if bullet.travelled >= bullet.range {
+                impacts.push(Impact {
+                    at: bullet.from + bullet.dir * bullet.range,
+                    age: 0.0,
+                });
+            }
+        }
+        bullets.retain(|b| b.travelled < b.range);
+        for impact in &mut impacts {
+            impact.age += dt;
+        }
+        impacts.retain(|i| i.age < IMPACT_TIME);
 
         // ---------------------------------------------------- 3D rendering
         clear_background(Color::new(0.04, 0.05, 0.07, 1.0));
@@ -510,7 +832,9 @@ async fn game(connection: Connection) {
         draw_mesh(&floor);
         draw_mesh(&ceiling);
         draw_mesh(&walls);
-        draw_players(&mut eye_batch, &eye_model, &players, my_id);
+        draw_players(&mut eye_batch, &player_model, humanoid, &players, my_id);
+        draw_tracers(&mut tracer_batch, &bullet_model, &bullets);
+        draw_impacts(&mut impact_batch, &impact_model, &impacts);
         draw_weapon(&mut gun_batch, &gun_model, &me, walk_cycle, recoil);
 
         // ------------------------------------------------------ 2D overlay
@@ -559,6 +883,20 @@ async fn game(connection: Connection) {
 fn play(sound: &Option<Sound>) {
     if let Some(sound) = sound {
         play_sound_once(sound);
+    }
+}
+
+/// Somebody else's shot, quieter the further away it was fired.
+fn play_at(sound: &Option<Sound>, distance: f32) {
+    if let Some(sound) = sound {
+        let volume = (1.0 - distance / BULLET_RANGE).clamp(0.08, 1.0) * 0.7;
+        play_sound(
+            sound,
+            PlaySoundParams {
+                looped: false,
+                volume,
+            },
+        );
     }
 }
 
@@ -620,19 +958,35 @@ fn aim(maze: &Maze, me: &Me, players: &[PlayerState], my_id: u32) -> Option<u32>
 // ------------------------------------------------------------ 3D rendering
 
 /// Stamp every opponent into one mesh and draw it in a single call.
-fn draw_players(batch: &mut Mesh, model: &Model, players: &[PlayerState], my_id: u32) {
+fn draw_players(
+    batch: &mut Mesh,
+    model: &Model,
+    humanoid: bool,
+    players: &[PlayerState],
+    my_id: u32,
+) {
     batch.vertices.clear();
     batch.indices.clear();
 
     for player in players.iter().filter(|p| p.id != my_id) {
-        // The sphere's iris looks along local -Z, so this yaw turns it onto
-        // the player's heading and you can see who is looking at you.
+        // Both models are built facing local -Z, so the same yaw turns either
+        // onto the player's heading: a figure faces you, an eyeball looks at
+        // you, and you can tell at a glance whether they have seen you.
         let yaw = -player.angle - std::f32::consts::FRAC_PI_2;
-        let transform = Mat4::from_scale_rotation_translation(
-            Vec3::splat(EYE_RADIUS),
-            Quat::from_rotation_y(yaw),
-            vec3(player.x, EYE_HEIGHT, player.y),
-        );
+        let transform = if humanoid {
+            // normalise() already put the figure on y = 0 at the right height,
+            // so it only needs turning and placing on the floor.
+            Mat4::from_rotation_translation(
+                Quat::from_rotation_y(yaw),
+                vec3(player.x, 0.0, player.y),
+            )
+        } else {
+            Mat4::from_scale_rotation_translation(
+                Vec3::splat(EYE_RADIUS),
+                Quat::from_rotation_y(yaw),
+                vec3(player.x, EYE_HEIGHT, player.y),
+            )
+        };
         model.append_to(batch, transform, player_tint(player.id));
     }
 
@@ -641,8 +995,8 @@ fn draw_players(batch: &mut Mesh, model: &Model, players: &[PlayerState], my_id:
     }
 }
 
-/// Stable, well-separated colours from a player id, kept close to white so an
-/// eyeball still reads as an eyeball.
+/// Stable, well-separated colours from a player id, kept close to white so a
+/// textured model still shows its own colours through the tint.
 fn player_tint(id: u32) -> Color {
     const TINTS: [(f32, f32, f32); 6] = [
         (1.0, 1.0, 1.0),
@@ -656,21 +1010,82 @@ fn player_tint(id: u32) -> Color {
     Color::new(r, g, b, 1.0)
 }
 
+/// The tracers in flight, batched into one draw.
+fn draw_tracers(batch: &mut Mesh, bullet: &Model, bullets: &[Bullet]) {
+    batch.vertices.clear();
+    batch.indices.clear();
+
+    for shot in bullets {
+        let at = shot.from + shot.dir * shot.travelled;
+        // A slug fired straight up has no horizontal component to build a
+        // basis from, so fall back to X in that case.
+        let mut right = shot.dir.cross(Vec3::Y);
+        if right.length_squared() < 1e-6 {
+            right = Vec3::X;
+        }
+        right = right.normalize();
+        let up = right.cross(shot.dir).normalize();
+        // The slug is one unit long pointing at local -Z, and is left a little
+        // fatter than it is scaled long so it stays visible at speed.
+        let basis = Mat4::from_cols(
+            (right * BULLET_WIDTH).extend(0.0),
+            (up * BULLET_WIDTH).extend(0.0),
+            (-shot.dir * BULLET_LENGTH).extend(0.0),
+            at.extend(1.0),
+        );
+        bullet.append_to(batch, basis, WHITE);
+    }
+
+    if !batch.vertices.is_empty() {
+        draw_mesh(batch);
+    }
+}
+
+/// The flashes where tracers landed.
+fn draw_impacts(batch: &mut Mesh, impact: &Model, impacts: &[Impact]) {
+    batch.vertices.clear();
+    batch.indices.clear();
+
+    for flash in impacts {
+        // Snap outward and fade by shrinking: alpha blending against the depth
+        // buffer would need sorting, and this reads the same in three frames.
+        let life = flash.age / IMPACT_TIME;
+        let size = 0.12 + 0.30 * life;
+        let fade = (1.0 - life).max(0.25);
+        impact.append_to(
+            batch,
+            Mat4::from_scale_rotation_translation(
+                Vec3::splat(size * fade),
+                Quat::IDENTITY,
+                flash.at,
+            ),
+            WHITE,
+        );
+    }
+
+    if !batch.vertices.is_empty() {
+        draw_mesh(batch);
+    }
+}
+
 /// Place the weapon model in front of the camera, bobbing with the walk.
+///
+/// The model is centred on its own origin by `fit_prop`, so this is a plain
+/// basis change: its axes onto the camera's, at a point just off the centre
+/// of the view.
 fn draw_weapon(batch: &mut Mesh, model: &Model, me: &Me, walk: f32, recoil: f32) {
     let look = me.look();
     let forward = vec3(look.x, 0.0, look.z).normalize_or_zero();
     let right = forward.cross(Vec3::Y);
     let up = Vec3::Y;
 
-    let bob = vec2(walk.sin() * 0.006, (walk * 2.0).cos() * 0.004);
-    let origin = me.eye()
-        + forward * (GUN_FORWARD - recoil * 0.02)
+    let bob = vec2(walk.sin() * 0.004, (walk * 2.0).cos() * 0.003);
+    let origin = me.eye() + look * (GUN_FORWARD - recoil * 0.025)
         + right * (GUN_RIGHT + bob.x)
         - up * (GUN_DOWN - bob.y - recoil * 0.012);
 
-    // Columns map the model's axes onto the camera's: it is modelled with -Z
-    // forward, so local +Z becomes the camera's backward direction.
+    // Columns map the model's axes onto the camera's: it was turned to point
+    // -Z at load, so local +Z is the camera's backward direction.
     let basis = Mat4::from_cols(
         (right * GUN_SCALE).extend(0.0),
         (up * GUN_SCALE).extend(0.0),
