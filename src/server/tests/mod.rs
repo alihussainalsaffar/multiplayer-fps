@@ -1,5 +1,6 @@
 //! Unit tests for the socket-free world: fake addresses, explicit times.
 
+mod aiming;
 mod bots;
 mod combat;
 mod grenades;

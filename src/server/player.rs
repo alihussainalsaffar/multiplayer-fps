@@ -9,9 +9,14 @@ use crate::game::projectile::GRENADES_START;
 use crate::game::trace::Target;
 use crate::game::weapons::ALL_WEAPONS;
 use crate::game::{Stance, Team, Weapon, MAX_HEALTH};
-use crate::protocol::{PlayerSnap, FLAG_ALIVE, FLAG_BOT, FLAG_PROTECTED, FLAG_RELOADING};
+use crate::protocol::{PlayerSnap, FLAG_AIMING, FLAG_ALIVE, FLAG_BOT, FLAG_PROTECTED, FLAG_RELOADING};
 
 use super::FIRE_JITTER;
+
+/// How much earlier than the server measures it a player may have started
+/// aiming: the aim flag rides on the next position update, up to a frame
+/// and an input interval late.
+const AIM_LATENCY_ALLOWANCE: f64 = 0.06;
 
 /// What a player carries of one weapon.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +54,9 @@ pub(crate) struct Player {
     /// after one the speed check allows the faster of the two.
     pub prev_stance: Stance,
     pub stance_changed: f64,
+    /// Holding aim-down-sights, as last reported, and since when.
+    pub aiming: bool,
+    pub aim_since: f64,
     pub grenades: u8,
     /// Earliest time of the next grenade throw.
     pub next_throw: f64,
@@ -106,6 +114,8 @@ impl Player {
             lift: 0.0,
             prev_stance: Stance::Stand,
             stance_changed: f64::NEG_INFINITY,
+            aiming: false,
+            aim_since: f64::NEG_INFINITY,
             grenades: GRENADES_START,
             next_throw: now,
             health: 0,
@@ -200,6 +210,23 @@ impl Player {
         }
     }
 
+    /// Start or stop aiming down the sights.
+    pub fn set_aim(&mut self, aim: bool, now: f64) {
+        if aim && !self.aiming {
+            self.aim_since = now;
+        }
+        self.aiming = aim;
+    }
+
+    /// Are the sights fully up, so a shot gets the aimed spread? The server
+    /// times the aim-in itself, from when the player started aiming or the
+    /// weapon came up, whichever is later, less a small allowance for the
+    /// aim message arriving a little after the player pressed the button.
+    pub fn aimed(&self, now: f64) -> bool {
+        let from = self.aim_since.max(self.raised_at);
+        self.aiming && !self.is_reloading() && now - from + AIM_LATENCY_ALLOWANCE >= self.weapon.spec().ads_time as f64
+    }
+
     pub fn is_protected(&self, now: f64) -> bool {
         self.alive && now < self.protected_until
     }
@@ -229,6 +256,9 @@ impl Player {
         }
         if self.is_bot() {
             flags |= FLAG_BOT;
+        }
+        if self.aiming {
+            flags |= FLAG_AIMING;
         }
         let slot = self.slot(self.weapon);
         PlayerSnap {

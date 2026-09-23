@@ -7,12 +7,14 @@ use macroquad::prelude::*;
 
 use super::batch::{billboard, flat, rgba, ribbon};
 use super::library::{Library, Mdl, Sprite, UNTEXTURED};
+use super::optics;
 use super::viewmodel::layout;
 use super::world::line_width;
 use super::{Batches, View};
 use crate::client::effects::{pickup_color, Effects, FLASH_TIME};
 use crate::client::state::{ClientState, RemotePlayer};
 use crate::game::trace::clear_line;
+use crate::game::weapons::aim_dir;
 use crate::game::{PickupKind, Stance, Team, Weapon, EYE_HEIGHT};
 use crate::protocol::ProjectileKind;
 use crate::protocol::FLAG_PROTECTED;
@@ -94,6 +96,91 @@ fn rig_size(rig: &crate::rig::HumanoidRig) -> (usize, usize) {
 fn append(b: &mut Batches, mdl: &Mdl, world: Mat4, tint: Color) {
     let mesh = b.lit[mdl.tex].room(mdl.model.vertices.len(), mdl.model.indices.len());
     mdl.model.append_to(mesh, world, tint);
+}
+
+/// The sight on a held gun (see `optics::mount`): its body goes with the
+/// gun, its glass into the see-through pass. `gun` is the gun model's
+/// raw-units-to-world transform.
+pub(super) fn optic(b: &mut Batches, lib: &Library, weapon: Weapon, gun: Mat4, tint: Color) {
+    let mount = optics::mount(weapon);
+    let m = &lib.optics[optics::index(mount.optic)];
+    let at = gun * mount.matrix();
+    let mesh = b.lit[UNTEXTURED].room(m.body.vertices.len(), m.body.indices.len());
+    m.body.append_to(mesh, at, tint);
+    let mesh = b.soft.room(m.glass.vertices.len(), m.glass.indices.len());
+    m.glass.append_to(mesh, at, WHITE);
+}
+
+/// A scoped gun's glint is seen within this angle of its holder's aim ...
+const GLINT_CONE: f32 = 0.5;
+/// ... at this many screen pixels across, from the edge of the cone to dead
+/// on, however far away the sniper is.
+const GLINT_PIXELS: (f32, f32) = (10.0, 46.0);
+
+/// How strongly a scope aimed along `look` glints at an eye `to_eye` away
+/// from its lens, for a holder `aim` of the way into their sights: nothing
+/// outside [`GLINT_CONE`] of the aim, rising to 1 aimed straight at the eye.
+pub fn glint_strength(look: Vec3, to_eye: Vec3, aim: f32) -> f32 {
+    let facing = look.normalize_or_zero().dot(to_eye.normalize_or_zero());
+    let edge = GLINT_CONE.cos();
+    let cone = ((facing - edge) / (1.0 - edge)).clamp(0.0, 1.0);
+    cone * cone * aim.clamp(0.0, 1.0)
+}
+
+/// A sniper's scope catching the light: someone aiming a scoped gun shows a
+/// bright flare at its front lens to whoever is in front of them, brighter
+/// the more squarely they are aimed at. Screen-sized, so it gives a distant
+/// sniper away too; drawn in the glow pass, so walls still hide it.
+fn scope_glint(b: &mut Batches, view: &View, r: &RemotePlayer, gun: Mat4, time: f32) {
+    let weapon = r.snap.weapon;
+    if !weapon.spec().scoped || r.anim.aim <= 0.0 {
+        return;
+    }
+    let lens = gun.transform_point3(optics::mount(weapon).objective());
+    let to_eye = view.eye - lens;
+    let distance = to_eye.length();
+    let s = glint_strength(aim_dir(r.yaw, r.pitch), to_eye, r.anim.aim);
+    if s <= 0.01 || distance < 0.05 {
+        return;
+    }
+    let twinkle = 0.85 + 0.15 * (time * 23.0 + r.snap.id as f32 * 1.7).sin();
+    let pixels = GLINT_PIXELS.0 + (GLINT_PIXELS.1 - GLINT_PIXELS.0) * s;
+    let size = line_width(pixels, distance, view.fovy, view.screen_h) * 0.5 * twinkle;
+    // Pulled toward the viewer, clear of the scope and the head behind it.
+    let at = lens + to_eye / distance * 0.06;
+    let mesh = b.glow.room(12, 18);
+    let white = view.tone([0.92, 0.95, 1.0, 0.95 * s]);
+    let blue = view.tone([0.55, 0.7, 1.0, 0.55 * s]);
+    billboard(
+        mesh,
+        at,
+        view.right,
+        view.up,
+        size * 2.2,
+        0.0,
+        Sprite::Dot.uv(),
+        rgba(blue),
+    );
+    billboard(
+        mesh,
+        at,
+        view.right,
+        view.up,
+        size * 1.6,
+        time * 0.6,
+        Sprite::Flare.uv(),
+        rgba(white),
+    );
+    billboard(
+        mesh,
+        at,
+        view.right,
+        view.up,
+        size * 0.45,
+        0.0,
+        Sprite::Dot.uv(),
+        rgba(white),
+    );
 }
 
 /// A glowing, see-through copy of a model over itself: spawn protection and
@@ -251,6 +338,10 @@ pub fn players(
             * Mat4::from_scale(Vec3::splat(HELD_GUN))
             * Mat4::from_translation(-grip_point(weapon));
         append(b, mdl, gun, tint);
+        optic(b, lib, weapon, gun, tint);
+        if alive {
+            scope_glint(b, view, r, gun, state.time);
+        }
         if let Some(weapon) = flash {
             let muzzle = gun.transform_point3(layout(weapon).muzzle);
             muzzle_flash(b, view, muzzle, weapon, 0.06, state.time);
@@ -641,4 +732,25 @@ pub fn rockets(
         );
     }
     tumbles.sweep();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scope_glints_at_whoever_it_is_aimed_at() {
+        let look = aim_dir(0.3, 0.0);
+        // Straight down the barrel, fully aimed: as bright as it gets.
+        assert!((glint_strength(look, look * 7.0, 1.0) - 1.0).abs() < 1e-5);
+        // Brighter the more squarely aimed, and with the sights further up.
+        let off = |angle: f32| glint_strength(look, aim_dir(0.3 + angle, 0.0), 1.0);
+        assert!(off(0.1) > off(0.3) && off(0.3) > 0.0);
+        assert!(glint_strength(look, look, 0.5) < glint_strength(look, look, 1.0));
+        // Nothing outside the cone, from the side or from behind, or while
+        // not aiming at all.
+        assert_eq!(off(GLINT_CONE + 0.01), 0.0);
+        assert_eq!(glint_strength(look, -look, 1.0), 0.0);
+        assert_eq!(glint_strength(look, look, 0.0), 0.0);
+    }
 }

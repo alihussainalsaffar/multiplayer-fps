@@ -97,6 +97,8 @@ fn default_keys() -> [[Option<KeyInput>; 2]; ACTION_COUNT] {
     set(Crouch, key(K::C), key(K::LeftControl));
     set(Prone, key(K::Z), None);
     set(Fire, Some(KeyInput::Mouse(Mouse::Left)), None);
+    set(AimDownSights, Some(KeyInput::Mouse(Mouse::Right)), None);
+    set(HoldBreath, key(K::LeftShift), None);
     set(Reload, key(K::R), None);
     set(ThrowGrenade, key(K::G), Some(KeyInput::Mouse(Mouse::Middle)));
     set(Weapon1, key(K::Key1), None);
@@ -129,11 +131,15 @@ fn default_pad() -> [Option<PadInput>; ACTION_COUNT] {
         // Both on B: tap to crouch, hold to go prone.
         (Crouch, P::East),
         (Prone, P::East),
+        // The modern shooter layout: aim on the left trigger, fire on the
+        // right, grenade on the right bumper, weapon swap on Y.
         (Fire, P::RightTrigger),
-        (ThrowGrenade, P::LeftTrigger),
+        (AimDownSights, P::LeftTrigger),
+        // Clicking the left stick, as in most shooters.
+        (HoldBreath, P::LeftStick),
+        (ThrowGrenade, P::RightBumper),
         (Reload, P::West),
-        (LastWeapon, P::North),
-        (NextWeapon, P::RightBumper),
+        (NextWeapon, P::North),
         (PrevWeapon, P::LeftBumper),
         (QuickChat1, P::DPadUp),
         (QuickChat2, P::DPadRight),
@@ -361,9 +367,11 @@ impl Bindings {
 mod tests {
     use super::*;
 
-    /// Actions a pad does not get by default: slots are reached by cycling,
-    /// chat needs a keyboard, and the display toggles are PC conveniences.
-    const KEYBOARD_ONLY: [Action; 8] = [
+    /// Actions a pad does not get by default: slots are reached by cycling
+    /// (Y and LB, so "last weapon" has no button of its own), chat needs a
+    /// keyboard, and the display toggles are PC conveniences.
+    const KEYBOARD_ONLY: [Action; 9] = [
+        Action::LastWeapon,
         Action::Weapon1,
         Action::Weapon2,
         Action::Weapon3,

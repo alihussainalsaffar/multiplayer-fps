@@ -164,6 +164,22 @@ impl ControlsPage {
             changed = true;
         }
         row += 1;
+        y += ROW_H;
+
+        // Aim down sights: hold or toggle, and how fast looking is while aimed.
+        let r = Rect::new(x, y, w, ROW_H - 4.0);
+        let mut aim = settings.aim_toggle as usize;
+        if ui.cycler_row(r, row, "Aim down sights", &modes, &mut aim) {
+            settings.aim_toggle = aim == 1;
+            changed = true;
+        }
+        row += 1;
+        y += ROW_H;
+        let r = Rect::new(x, y, w, ROW_H - 4.0);
+        changed |= ui.slider_row(r, row, "Aiming sensitivity", &mut settings.ads_sensitivity, (0.2, 2.0), 0.05, true, |v| {
+            format!("{:.0}%", v * 100.0)
+        });
+        row += 1;
         y += ROW_H + 4.0;
 
         let label_w = w * 0.34;
@@ -249,6 +265,8 @@ impl ControlsPage {
         if ui.button(Rect::new(bx, footer_y, bw, 40.0), 1000, 0, "Reset keyboard") {
             settings.bindings.reset_keyboard();
             settings.crouch_mode = CrouchMode::Hold;
+            settings.aim_toggle = false;
+            settings.ads_sensitivity = 1.0;
             self.notify("Keyboard and mouse bindings reset to defaults".into());
             changed = true;
         }

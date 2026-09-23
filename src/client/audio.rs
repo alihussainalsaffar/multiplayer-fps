@@ -59,9 +59,15 @@ pub enum Sfx {
     MatchEnd,
     Countdown,
     Chat,
+    AimIn,
+    AimOut,
+    ScopeIn,
+    BreathHold,
+    BreathRelease,
+    BreathGasp,
 }
 
-pub const ALL_SFX: [Sfx; 28] = [
+pub const ALL_SFX: [Sfx; 34] = [
     Sfx::Pistol,
     Sfx::Smg,
     Sfx::Shotgun,
@@ -90,6 +96,12 @@ pub const ALL_SFX: [Sfx; 28] = [
     Sfx::MatchEnd,
     Sfx::Countdown,
     Sfx::Chat,
+    Sfx::AimIn,
+    Sfx::AimOut,
+    Sfx::ScopeIn,
+    Sfx::BreathHold,
+    Sfx::BreathRelease,
+    Sfx::BreathGasp,
 ];
 
 /// Which generated sound in `Assets` stands in for a missing file.
@@ -137,18 +149,29 @@ impl Sfx {
             Sfx::MatchEnd => "match_end",
             Sfx::Countdown => "countdown",
             Sfx::Chat => "chat",
+            Sfx::AimIn => "ads/aim_in",
+            Sfx::AimOut => "ads/aim_out",
+            Sfx::ScopeIn => "ads/scope_in",
+            Sfx::BreathHold => "ads/breath_hold",
+            Sfx::BreathRelease => "ads/breath_release",
+            Sfx::BreathGasp => "ads/breath_gasp",
         }
     }
 
-    fn fallback(self) -> Generated {
-        match self {
+    /// The generated stand-in for a missing file, if a stand-in would make
+    /// sense: a missing breath is better silent than a beep.
+    fn fallback(self) -> Option<Generated> {
+        Some(match self {
             Sfx::Pistol | Sfx::Smg | Sfx::Shotgun | Sfx::Railgun | Sfx::RocketFire | Sfx::Explosion => {
                 Generated::Shoot
             }
             Sfx::Death | Sfx::Frag | Sfx::MatchEnd => Generated::Death,
             Sfx::Step1 | Sfx::Step2 | Sfx::Step3 | Sfx::Empty | Sfx::Switch | Sfx::Reload => Generated::Step,
+            Sfx::AimIn | Sfx::AimOut | Sfx::ScopeIn | Sfx::BreathHold | Sfx::BreathRelease | Sfx::BreathGasp => {
+                return None
+            }
             _ => Generated::Hit,
-        }
+        })
     }
 
     /// Mix level relative to the loudest effects, so a fast-firing weapon or
@@ -163,6 +186,10 @@ impl Sfx {
             Sfx::Headshot | Sfx::Frag => 0.8,
             Sfx::UiHover => 0.35,
             Sfx::UiClick | Sfx::Chat | Sfx::Empty => 0.5,
+            // Heard every time the sights come up: quiet, like the real thing.
+            Sfx::AimIn | Sfx::AimOut => 0.35,
+            Sfx::ScopeIn => 0.4,
+            Sfx::BreathHold | Sfx::BreathRelease | Sfx::BreathGasp => 0.55,
             _ => 0.7,
         }
     }
@@ -390,6 +417,11 @@ pub struct Audio {
     music_level: f32,
     /// Last whole second announced by the countdown beep.
     last_count: i32,
+    /// The local player's aim and breath last frame, to hear the changes.
+    was_aiming: bool,
+    was_scoped: bool,
+    was_holding_breath: bool,
+    was_winded: bool,
 }
 
 impl Audio {
@@ -415,6 +447,10 @@ impl Audio {
             music_sent: -1.0,
             music_level: 1.0,
             last_count: -1,
+            was_aiming: false,
+            was_scoped: false,
+            was_holding_breath: false,
+            was_winded: false,
         }
     }
 
@@ -594,6 +630,8 @@ impl Audio {
             self.last_count = count;
         }
 
+        self.aim_sounds(state, settings);
+
         // Music: full while playing, lower in warmup, lower still on the end
         // screen, eased over about a second.
         let target = match state.phase {
@@ -613,6 +651,33 @@ impl Audio {
                 self.music_sent = volume;
             }
         }
+    }
+}
+
+impl Audio {
+    /// The gear rustle of the sights coming up and going down, the scope's
+    /// click as it settles, and the breath held, let go or run out.
+    fn aim_sounds(&mut self, state: &ClientState, settings: &Settings) {
+        let me = &state.me;
+        if me.aiming != self.was_aiming {
+            self.play(if me.aiming { Sfx::AimIn } else { Sfx::AimOut }, 1.0, settings, false);
+            self.was_aiming = me.aiming;
+        }
+        let scoped = me.weapon.spec().scoped && me.aim > 0.85;
+        if scoped && !self.was_scoped {
+            self.play(Sfx::ScopeIn, 1.0, settings, false);
+        }
+        self.was_scoped = scoped;
+        let winded = me.winded > 0.0;
+        if winded && !self.was_winded {
+            self.play(Sfx::BreathGasp, 1.0, settings, true);
+        } else if me.holding_breath && !self.was_holding_breath {
+            self.play(Sfx::BreathHold, 1.0, settings, true);
+        } else if !me.holding_breath && self.was_holding_breath && !winded {
+            self.play(Sfx::BreathRelease, 1.0, settings, true);
+        }
+        self.was_holding_breath = me.holding_breath;
+        self.was_winded = winded;
     }
 }
 
@@ -646,10 +711,11 @@ async fn load_bank() -> Bank {
                 continue;
             }
             let stand_in = match sfx.fallback() {
-                Generated::Shoot => &assets.shoot,
-                Generated::Hit => &assets.hit,
-                Generated::Death => &assets.death,
-                Generated::Step => &assets.step,
+                Some(Generated::Shoot) => &assets.shoot,
+                Some(Generated::Hit) => &assets.hit,
+                Some(Generated::Death) => &assets.death,
+                Some(Generated::Step) => &assets.step,
+                None => continue,
             };
             if let Some(sound) = stand_in.clone() {
                 sounds[i] = Some(sound);

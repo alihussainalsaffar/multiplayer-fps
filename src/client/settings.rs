@@ -50,8 +50,13 @@ pub struct Settings {
     pub crouch_mode: CrouchMode,
     /// The four quick-chat presets (D-pad by default).
     pub quick_chat: [String; 4],
-    /// Fill the screen rather than a window (F11 or Alt+Enter toggles).
+    /// Fill the screen rather than a window (F11 toggles).
     pub fullscreen: bool,
+    /// Aim down sights on a press (toggle) rather than while held.
+    pub aim_toggle: bool,
+    /// Look speed while aimed, relative to the zoom-matched speed (1.0 feels
+    /// the same on screen at any zoom).
+    pub ads_sensitivity: f32,
     /// The last match set up from the menu, offered again next time.
     pub last_match: MatchSetup,
 }
@@ -81,6 +86,8 @@ impl Default for Settings {
             crouch_mode: CrouchMode::Hold,
             quick_chat: DEFAULT_QUICK_CHAT.map(String::from),
             fullscreen: false,
+            aim_toggle: false,
+            ads_sensitivity: 1.0,
             last_match: MatchSetup::default(),
         }
     }
@@ -156,6 +163,8 @@ impl Settings {
                 }
                 "classic_render" => s.classic_render = boolean(value).unwrap_or(s.classic_render),
                 "fullscreen" => s.fullscreen = boolean(value).unwrap_or(s.fullscreen),
+                "aim_toggle" => s.aim_toggle = boolean(value).unwrap_or(s.aim_toggle),
+                "ads_sensitivity" => s.ads_sensitivity = float(value, 0.2, 2.0).unwrap_or(s.ads_sensitivity),
                 "crouch_mode" => s.crouch_mode = CrouchMode::from_code(value).unwrap_or(s.crouch_mode),
                 "quick_chat.1" | "quick_chat.2" | "quick_chat.3" | "quick_chat.4" => {
                     let i = (key.as_bytes()[key.len() - 1] - b'1') as usize;
@@ -196,7 +205,9 @@ impl Settings {
         text.push_str(&format!("
 # controls
 crouch_mode = {}
-", self.crouch_mode.code()));
+aim_toggle = {}
+ads_sensitivity = {}
+", self.crouch_mode.code(), self.aim_toggle, self.ads_sensitivity));
         for (i, line) in self.quick_chat.iter().enumerate() {
             text.push_str(&format!("quick_chat.{} = {}
 ", i + 1, line));

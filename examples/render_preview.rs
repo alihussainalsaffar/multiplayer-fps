@@ -22,19 +22,26 @@
 //!   --teams            team deathmatch tints
 //!   --fov DEG          vertical field of view
 //!   --still            do not cycle weapons or auto-fire
+//!   --ads              aim down the sights (as if the aim button were held)
+//!   --aim F            pin the sights at F (0 hip .. 1 fully up)
+//!   --fire             keep firing, even with --still
+//!   --sniper           the first opponent holds a rail gun and aims it at
+//!                      you from down the corridor (the scope glint)
 //!   --spin             turn the camera slowly (for benchmarks)
 //!   --bench SECS       log min/avg fps over SECS and exit
 //!   --shot FILE --at T save a screenshot at T seconds and exit
 //! ```
 //! Controls: WASD move, arrows turn, hold the right mouse button to look,
-//! space to fire, G to throw a grenade, J to jump, hold Ctrl to crouch, Z to
-//! go prone, 1-5 weapons, R reload, C toggles the classic view.
+//! space to fire, hold Q to aim down the sights (V toggles it), G to throw a
+//! grenade, J to jump, hold Ctrl to crouch, Z to go prone, 1-5 weapons, R
+//! reload, C toggles the classic view.
 
 use std::f32::consts::{PI, TAU};
 
 use macroquad::prelude::*;
 
 use mfps::client::effects::Effects;
+use mfps::client::hud::Hud;
 use mfps::client::render::Renderer;
 use mfps::client::settings::Settings;
 use mfps::client::state::{ClientState, FxEvent, LocalPlayer, RemotePlayer, RocketView};
@@ -45,7 +52,7 @@ use mfps::game::{
     GameMode, Map, Prop, Stance, Team, Theme, Weapon, EYE_HEIGHT, GRAVITY, JUMP_VELOCITY,
     PLAYER_RADIUS,
 };
-use mfps::protocol::{PlayerSnap, ProjectileKind, Shot, FLAG_ALIVE, FLAG_PROTECTED};
+use mfps::protocol::{PlayerSnap, ProjectileKind, Shot, FLAG_AIMING, FLAG_ALIVE, FLAG_PROTECTED};
 use mfps::rig::AnimState;
 
 struct Args {
@@ -64,6 +71,10 @@ struct Args {
     teams: bool,
     fov: f32,
     still: bool,
+    ads: bool,
+    aim: Option<f32>,
+    fire: bool,
+    sniper: bool,
     spin: bool,
     bench: Option<f32>,
     shot: Option<String>,
@@ -87,6 +98,10 @@ fn parse_args() -> Args {
         teams: false,
         fov: 70.0,
         still: false,
+        ads: false,
+        aim: None,
+        fire: false,
+        sniper: false,
         spin: false,
         bench: None,
         shot: None,
@@ -124,6 +139,10 @@ fn parse_args() -> Args {
             "--teams" => args.teams = true,
             "--fov" => args.fov = value(&mut i).parse().unwrap_or(70.0),
             "--still" => args.still = true,
+            "--ads" => args.ads = true,
+            "--aim" => args.aim = value(&mut i).parse::<f32>().ok().map(|a| a.clamp(0.0, 1.0)),
+            "--fire" => args.fire = true,
+            "--sniper" => args.sniper = true,
             "--spin" => args.spin = true,
             "--bench" => args.bench = value(&mut i).parse().ok(),
             "--shot" => args.shot = Some(value(&mut i)),
@@ -351,7 +370,11 @@ async fn run(args: Args) {
             open_cells[rng.below(open_cells.len())]
         };
         let skin = args.skin.unwrap_or((i % 19) as u8);
-        let weapon = ALL_WEAPONS[i % ALL_WEAPONS.len()];
+        let weapon = if args.sniper && i == 0 {
+            Weapon::Railgun
+        } else {
+            ALL_WEAPONS[i % ALL_WEAPONS.len()]
+        };
         let team = if args.teams {
             if i % 2 == 0 {
                 Team::Red
@@ -384,6 +407,9 @@ async fn run(args: Args) {
     state.scoreboard = state.remotes.iter().map(|r| r.snap.clone()).collect();
 
     let mut renderer = Renderer::load(&state.map, &settings).await;
+    // Only for the scope overlay a scoped gun shows once it is up.
+    let hud = Hud::load().await;
+    let mut ads_toggle = args.ads;
     let mut effects = Effects::new();
     let mut events: Vec<FxEvent> = Vec::new();
 
@@ -546,6 +572,23 @@ async fn run(args: Args) {
         if is_key_pressed(KeyCode::C) {
             settings.classic_render = !settings.classic_render;
         }
+        // Aiming down the sights, eased the way the client core does it: up
+        // over the weapon's aim-in time, down a little quicker, and dropped
+        // for a reload or a raise.
+        if is_key_pressed(KeyCode::V) {
+            ads_toggle = !ads_toggle;
+        }
+        let busy = me.reload.is_some() || me.raise.is_some();
+        me.aiming = (ads_toggle || is_key_down(KeyCode::Q)) && !busy;
+        let step = dt / me.weapon.spec().ads_time.max(0.05);
+        me.aim = if me.aiming {
+            (me.aim + step).min(1.0)
+        } else {
+            (me.aim - step * 1.5).max(0.0)
+        };
+        if let Some(aim) = args.aim {
+            me.aim = aim;
+        }
         if args.wall && t > next_mine {
             // Spray the wall ahead: every weapon in turn, scattered aim.
             next_mine = t + 0.1;
@@ -568,6 +611,7 @@ async fn run(args: Args) {
                 origin: (me.x, EYE_HEIGHT, me.y),
                 yaw: me.yaw + jitter(&mut rng, 0.55),
                 pitch: me.pitch + jitter(&mut rng, 0.5),
+                aimed: false,
             };
             events.push(FxEvent::Shot { shot, mine: true });
             if seed.is_multiple_of(13) && t < 6.0 {
@@ -578,7 +622,9 @@ async fn run(args: Args) {
                 });
             }
         }
-        let trigger = is_key_down(KeyCode::Space) || (!args.still && !args.wall && t > next_mine);
+        let trigger = is_key_down(KeyCode::Space)
+            || (args.fire && t > 0.5)
+            || (!args.still && !args.wall && t > next_mine);
         if trigger
             && me.since_fire > me.weapon.spec().interval
             && me.reload.is_none()
@@ -595,6 +641,7 @@ async fn run(args: Args) {
                 origin: (me.x, EYE_HEIGHT, me.y),
                 yaw: me.yaw,
                 pitch: me.pitch,
+                aimed: me.aimed(),
             };
             if me.weapon == Weapon::Rocket {
                 rocket_id += 1;
@@ -667,11 +714,27 @@ async fn run(args: Args) {
             }
             let sees_me = clear_line(&state.map.maze, vec2(r.x, r.y), vec2(eye.x, eye.z));
             let mut speed = 0.0;
+            // Standing and seeing the camera, a bot brings its sights up (a
+            // sniper always does); on the move it drops them.
+            let aiming = bot.pause > 0.0 && (sees_me || (args.sniper && i == 0));
+            let step = dt / r.snap.weapon.spec().ads_time.max(0.05);
+            r.anim.aim = if aiming {
+                (r.anim.aim + step).min(1.0)
+            } else {
+                (r.anim.aim - step).max(0.0)
+            };
+            if aiming {
+                r.snap.flags |= FLAG_AIMING;
+            } else {
+                r.snap.flags &= !FLAG_AIMING;
+            }
             if bot.pause > 0.0 {
                 bot.pause -= dt;
                 if sees_me {
                     let want = (eye.z - r.y).atan2(eye.x - r.x);
-                    r.yaw += angle_to(want, r.yaw) * (1.0 - (-dt * 6.0).exp());
+                    // A sniper holds dead on; the rest settle roughly.
+                    let rate = if args.sniper && i == 0 { 30.0 } else { 6.0 };
+                    r.yaw += angle_to(want, r.yaw) * (1.0 - (-dt * rate).exp());
                     let flat = vec2(eye.x - r.x, eye.z - r.y).length();
                     r.pitch = (eye.y - EYE_HEIGHT).atan2(flat);
                 }
@@ -743,6 +806,7 @@ async fn run(args: Args) {
                     origin: (r.x, EYE_HEIGHT, r.y),
                     yaw: r.yaw + (rng.next() - 0.5) * 0.2,
                     pitch: r.pitch,
+                    aimed: false,
                 },
                 mine: false,
             });
@@ -771,6 +835,7 @@ async fn run(args: Args) {
                     origin: (r.x, EYE_HEIGHT, r.y),
                     yaw: r.yaw,
                     pitch: r.pitch,
+                    aimed: false,
                 },
                 mine: false,
             });
@@ -858,6 +923,7 @@ async fn run(args: Args) {
         }
         effects.update(dt, &state);
         renderer.draw(&state, &effects, &settings);
+        hud.draw_scope(&state);
 
         // ---- overlay and measurement
         let fps = 1.0 / get_frame_time().max(1e-5);

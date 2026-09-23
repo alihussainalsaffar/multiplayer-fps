@@ -8,6 +8,11 @@
 //! * magnetism: while the player is actively aiming or moving, the view is
 //!   nudged toward the enemy they are tracking.
 //!
+//! Aiming down the sights strengthens both a little, the way console
+//! shooters do, and while the sights are coming up the view drifts onto a
+//! target already near the crosshair: raising the gun at someone ends up on
+//! them.
+//!
 //! Both only apply to enemies in clear line of sight within range, never to
 //! teammates, never with a mouse, and the pull is capped far below the
 //! stick's own turn speed, so it can always be overpowered: it helps, it
@@ -85,6 +90,10 @@ fn tuning(strength: AimAssist) -> Option<Tuning> {
 /// The most the pull can ever turn the view, radians per second. Well under
 /// the stick's own 3.4 rad/s, so a player can always turn away.
 pub const MAX_PULL: f32 = 0.9;
+/// The cap while aimed down the sights: stronger, still easily overpowered.
+pub const MAX_ADS_PULL: f32 = 1.4;
+/// Friction never slows the stick more than this, aimed or not.
+const MAX_FRICTION: f32 = 0.8;
 
 /// The chest of a player in their stance, mid-jump included: a crouching or
 /// prone target is aimed at where their body really is.
@@ -156,15 +165,20 @@ pub fn aim_assist(state: &ClientState, aim: &Aim, strength: AimAssist) -> Assist
         return Assist::NONE;
     };
 
+    // Sights up: a little more of each.
+    let ads = state.me.aim.clamp(0.0, 1.0);
     let mut assist = Assist {
-        turn_scale: 1.0 - tune.friction * friction,
+        turn_scale: 1.0 - (tune.friction * (1.0 + 0.4 * ads)).min(MAX_FRICTION) * friction,
         ..Assist::NONE
     };
     // Magnetism only follows the player's own effort: standing still with
-    // hands off the pad, nothing moves the view.
-    let effort = aim.look.length().max(aim.moving).clamp(0.0, 1.0);
+    // hands off the pad, nothing moves the view. Bringing the sights up
+    // counts as effort, so aiming at someone settles onto them.
+    let raising = state.me.aiming && ads < 1.0;
+    let effort = aim.look.length().max(aim.moving).max(if raising { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
     if effort > 0.1 {
-        let step = tune.pull.min(MAX_PULL) * pull * effort * aim.dt;
+        let cap = MAX_PULL + (MAX_ADS_PULL - MAX_PULL) * ads;
+        let step = (tune.pull * (1.0 + 0.6 * ads)).min(cap) * pull * effort * aim.dt;
         // Never fight a push away from the target.
         if aim.look.x * d_yaw >= 0.0 {
             assist.extra_turn = d_yaw.clamp(-step, step);
@@ -356,5 +370,32 @@ mod tests {
             yaw += step.extra_turn;
         }
         assert!(yaw.abs() < 0.08, "it did converge a little");
+    }
+
+    #[test]
+    fn aiming_down_sights_strengthens_the_assist_and_raising_the_sights_settles_on_a_target() {
+        let mut state = world(GameMode::Deathmatch, Team::None);
+        enemy(&mut state, 2, 8.5, 4.5, Team::None);
+        let on = aim(0.0, chest_pitch(6.0));
+        let hip = aim_assist(&state, &on, AimAssist::Low);
+        state.me.aim = 1.0;
+        let aimed = aim_assist(&state, &on, AimAssist::Low);
+        assert!(aimed.turn_scale < hip.turn_scale, "more friction aimed: {aimed:?} vs {hip:?}");
+        assert!(aimed.turn_scale >= 1.0 - MAX_FRICTION - 1e-6);
+
+        // Hands off the stick while the sights come up: the view settles onto
+        // a target just off the crosshair; at the hip nothing moves.
+        let still = Aim {
+            look: vec2(0.0, 0.0),
+            ..aim(0.04, chest_pitch(6.0))
+        };
+        state.me.aim = 0.0;
+        state.me.aiming = false;
+        assert_eq!(aim_assist(&state, &still, AimAssist::High).extra_turn, 0.0);
+        state.me.aim = 0.4;
+        state.me.aiming = true;
+        let raising = aim_assist(&state, &still, AimAssist::High);
+        assert!(raising.extra_turn < 0.0, "pulled toward the target: {raising:?}");
+        assert!(raising.extra_turn.abs() <= MAX_ADS_PULL * DT + 1e-6);
     }
 }

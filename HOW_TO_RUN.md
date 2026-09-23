@@ -52,8 +52,9 @@ The game opens on the main menu:
 - **Settings**: General (display, video, sound, HUD), Controls and Gamepad, where you rebind keys and buttons.
 - **Quit**
 
-Leaving a match (pause menu → Disconnect) brings you back to the menu and stops
-any server the menu started.
+The pause menu (Esc or Start) has **Resume**, **Settings**, **Main menu** and
+**Quit game**. Main menu leaves the match and stops any server the menu
+started.
 
 **Windowed or fullscreen:** Settings → General → Display, or press **F11**
 anywhere, in the menus or in game. The choice is saved.
@@ -116,11 +117,13 @@ can't connect, allow UDP port `34254` through the firewall.
 |---|---|---|
 | Move / look | WASD + mouse (arrow keys turn) | left / right stick |
 | Fire | left mouse button | RT |
+| Aim down sights (hold; toggle in Settings) | right mouse button | LT |
+| Hold breath (steadies the railgun scope) | Left Shift | L3 (click left stick) |
 | Jump | Space | A |
 | Crouch / prone | C or Left Ctrl / Z | B: tap to crouch, hold to go prone |
-| Frag grenade | G or middle mouse | LT |
+| Frag grenade | G or middle mouse | RB |
 | Reload | R | X |
-| Weapons | 1–5, mouse wheel, Q = last weapon | RB / LB, Y = last |
+| Weapons | 1–5, mouse wheel, Q = last weapon | Y = next, LB = previous |
 | Scoreboard | Tab (hold) | View |
 | Chat | T or Enter; start with `/t ` for team only | |
 | Quick chat | F5–F8 | D-pad |
@@ -130,8 +133,10 @@ can't connect, allow UDP port `34254` through the firewall.
 | Pause menu | Esc | Start |
 
 You can change all of these under **Settings → Controls** (pause menu or main
-menu). Each action can have two keys and a pad button. Crouch can be hold or
-toggle.
+menu). Each action can have two keys and a pad button. Crouch and aim can each
+be hold or toggle, and **Aiming sensitivity** sets how fast you look while
+aimed. At 100% it is matched to the zoom, so the view moves the same on
+screen at any zoom level.
 
 ## 6. Map editor
 
@@ -167,7 +172,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-There are 438 tests, and clippy reports nothing. `tests/network.rs` starts the
+There are 474 tests, and clippy reports nothing. `tests/network.rs` starts the
 real server and connects **12 clients at once** over UDP.
 
 ## 9. If something goes wrong
@@ -175,7 +180,7 @@ real server and connects **12 clients at once** over UDP.
 | Symptom | Fix |
 |---|---|
 | `cannot join ...: no answer from the server` | The server isn't running, the address or port is wrong, or a firewall is blocking UDP `34254`. |
-| `the server speaks protocol 2, this client 3` | Client and server come from different branches. Build both from this one. |
+| `the server speaks protocol 3, this client 4` | Client and server come from different branches. Build both from this one. |
 | `cannot bind UDP port` | A server is already on that port. Stop it or use `--port`. |
 | `the server is full` | 16 seats are taken, bots included. |
 | Low frame rate | You're running the debug build; add `--release`. Check the FPS cap under Settings → General. |

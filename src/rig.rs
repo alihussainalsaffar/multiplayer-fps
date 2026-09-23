@@ -118,6 +118,24 @@ const FLAIL: f32 = deg(18.0);
 /// arm's length: the fist, not the fingertips.
 const GRIP: f32 = 0.12;
 
+/// Aiming down the sights (`AnimState::aim`): the gun arm comes up a little
+/// further and turns in across the chest, which brings the hand to shoulder
+/// height in front of the face with the sights at the eye; the support arm
+/// rises and turns in under the gun; the head nods and leans over onto the
+/// stock. The hand frame undoes all of it, so the gun still points exactly
+/// along the aim.
+const ADS_RAISE: f32 = deg(10.0);
+const ADS_TURN_IN: f32 = deg(24.0);
+const ADS_SUPPORT_RAISE: f32 = deg(16.0);
+const ADS_SUPPORT_TURN_IN: f32 = deg(8.0);
+const ADS_HEAD_NOD: f32 = deg(6.0);
+const ADS_HEAD_TILT: f32 = deg(11.0);
+/// Prone the sights come up lower and tighter: barely any raise, more turn
+/// in (about the torso's forward axis, as the prone support arm turns).
+const PRONE_ADS_RAISE: f32 = deg(3.0);
+const PRONE_ADS_TURN_IN: f32 = deg(16.0);
+const PRONE_ADS_SUPPORT_TURN_IN: f32 = deg(6.0);
+
 /// Where the knee is, as a fraction of the leg down from the hip.
 const KNEE_AT: f32 = 0.5;
 
@@ -234,14 +252,18 @@ pub struct AnimState {
     /// Feet above the floor mid-jump; the whole body is raised by this and
     /// the legs tuck while it is above zero.
     pub lift: f32,
+    /// 0..1 blend toward aiming down the sights: the gun comes up to the
+    /// eye, the head tilts to it.
+    pub aim: f32,
 }
 
 /// A solved pose: one transform per part (the thigh's, for a leg), one per
-/// shin, and the gun arm's fixed raise the hand frame has to undo.
+/// shin, and the rotation the hand frame applies after the gun arm's, which
+/// undoes everything in the arm but the aim itself.
 struct Solved {
     parts: [Mat4; PART_COUNT],
     shins: [Mat4; 2],
-    undo: f32,
+    hand: Mat4,
 }
 
 /// The joint angles of a pose, before they become matrices.
@@ -267,11 +289,16 @@ struct Angles {
     /// its forward axis (prone, where the arm lies along the up axis).
     turn_in: f32,
     turn_in_prone: f32,
+    /// The gun arm's turn-in the same two ways: aiming down the sights.
+    gun_turn: f32,
+    gun_turn_prone: f32,
     /// Shoulders shoved back by recoil, in the torso's frame, and the
     /// crawling reach of the gun arm (the support arm does the opposite).
     shove: Vec3,
     reach: f32,
     head: f32,
+    /// The head's lean onto the stock, about its own facing.
+    head_tilt: f32,
     undo: f32,
 }
 
@@ -490,10 +517,9 @@ impl HumanoidRig {
         // At rest the grip frame's -Z runs (nearly) down the hanging arm,
         // tipped by exactly the fixed part of the raise, so once the arm is
         // raised the gun follows only the aim and the recoil kick, not the
-        // relaxed 85° (nor the crouch lean or the prone lie).
-        solved.parts[Part::ArmRight as usize]
-            * Mat4::from_translation(self.grip)
-            * Mat4::from_rotation_x(-solved.undo)
+        // relaxed 85° (nor the crouch lean, the prone lie, or the turn in
+        // and extra raise of aiming down the sights).
+        solved.parts[Part::ArmRight as usize] * Mat4::from_translation(self.grip) * solved.hand
     }
 
     /// The transform of one rigid piece of a solved pose (see `points`).
@@ -612,16 +638,35 @@ impl HumanoidRig {
         let death_arm = lerp(DEATH_ARM, PRONE_DEATH_ARM, prone);
         let crawl_arm = CRAWL_ARM * crawl * phase;
         let gun_rest = lerp(AIM_RAISE, PRONE_AIM_RAISE, prone) + crawl_arm;
+        // Aiming, the support arm holds the gun up instead of swinging.
+        let steady = 1.0 - smoothstep(state.aim.clamp(0.0, 1.0));
         let support_rest = lerp(SUPPORT_RAISE, PRONE_SUPPORT_RAISE, prone)
             - crawl_arm
-            - ARM_SWING * SUPPORT_SWING_SHARE * swing * stand;
-        let gun_raise = lerp(gun_rest + arm_pitch + kick - bend, death_arm, fall) + flail;
-        let support_raise = lerp(support_rest + arm_pitch - bend, death_arm, fall) - flail;
+            - ARM_SWING * SUPPORT_SWING_SHARE * swing * stand * steady;
+        // Sights up: the arms come higher and in, eased, and gone with life.
+        // Aiming high already has the arm up; the extra raise gives way so
+        // the hand does not climb over the head.
+        let ads = smoothstep(state.aim.clamp(0.0, 1.0)) * alive;
+        let high = (arm_pitch / arm_limit).max(0.0);
+        let ads_raise = lerp(ADS_RAISE, PRONE_ADS_RAISE, prone) * ads * (1.0 - 0.6 * high);
+        let gun_raise = lerp(
+            gun_rest + arm_pitch + kick - bend + ads_raise,
+            death_arm,
+            fall,
+        ) + flail;
+        let support_raise = lerp(
+            support_rest + arm_pitch - bend + ADS_SUPPORT_RAISE * ads * stand,
+            death_arm,
+            fall,
+        ) - flail;
         // Turn in: the left arm sits at -X, so its hand must move towards +X.
         // A negative turn about Y does that to an arm pointing along -Z, and
-        // a negative turn about Z to one lying along +Y.
-        let turn_in = -SUPPORT_TURN_IN * alive * stand;
-        let turn_in_prone = -PRONE_TURN_IN * alive * prone;
+        // a negative turn about Z to one lying along +Y. The gun arm, at +X,
+        // turns the other way.
+        let turn_in = -(SUPPORT_TURN_IN + ADS_SUPPORT_TURN_IN * ads) * alive * stand;
+        let turn_in_prone = -(PRONE_TURN_IN + PRONE_ADS_SUPPORT_TURN_IN * ads) * alive * prone;
+        let gun_turn = ADS_TURN_IN * ads * stand;
+        let gun_turn_prone = PRONE_ADS_TURN_IN * ads * prone;
         // Recoil shoves the shoulders back along the aim, which for a lying
         // torso is along its own up axis.
         let shove = Mat4::from_rotation_x(-bend).transform_vector3(vec3(
@@ -645,9 +690,14 @@ impl HumanoidRig {
             support_raise,
             turn_in,
             turn_in_prone,
+            gun_turn,
+            gun_turn_prone,
             shove,
             reach: CRAWL_REACH * self.height * crawl * phase,
-            head: head - bend * (1.0 - fall),
+            head: head - bend * (1.0 - fall) - ADS_HEAD_NOD * ads * stand,
+            // Toward the gun, at +X: a negative turn about the facing. Lying
+            // down the head only just leans: it is already on the stock.
+            head_tilt: -ADS_HEAD_TILT * ads * (1.0 - 0.75 * prone),
             // What the hand frame must undo is everything in the arm's chain
             // but the aim itself: the relaxed 85° while alive, blending into
             // the death pose so the gun goes limp with the arm.
@@ -689,10 +739,16 @@ impl HumanoidRig {
         parts[Part::Torso as usize] = upper;
         let arms = TUCK_ARMS * tuck;
         let reach = |r: f32| Mat4::from_translation(vec3(0.0, r, 0.0));
+        let raise = a.gun_raise + arms;
         parts[Part::ArmRight as usize] = upper
             * Mat4::from_translation(a.shove)
             * reach(a.reach)
-            * about(j(Part::ArmRight), Mat4::from_rotation_x(a.gun_raise + arms));
+            * about(
+                j(Part::ArmRight),
+                Mat4::from_rotation_y(a.gun_turn)
+                    * Mat4::from_rotation_z(a.gun_turn_prone)
+                    * Mat4::from_rotation_x(raise),
+            );
         parts[Part::ArmLeft as usize] = upper
             * reach(-a.reach)
             * about(
@@ -701,12 +757,20 @@ impl HumanoidRig {
                     * Mat4::from_rotation_z(a.turn_in_prone)
                     * Mat4::from_rotation_x(a.support_raise + arms),
             );
-        parts[Part::Head as usize] = upper * about(j(Part::Head), Mat4::from_rotation_x(a.head));
-        Solved {
-            parts,
-            shins,
-            undo: a.undo + arms,
-        }
+        parts[Part::Head as usize] = upper
+            * about(
+                j(Part::Head),
+                Mat4::from_rotation_x(a.head) * Mat4::from_rotation_z(a.head_tilt),
+            );
+        // The hand frame takes back the arm's raise and turns, then puts
+        // back only what the gun should show: the aim and the kick (and the
+        // death pose, as the arm goes limp).
+        let undo = a.undo + arms;
+        let hand = Mat4::from_rotation_x(-raise)
+            * Mat4::from_rotation_z(-a.gun_turn_prone)
+            * Mat4::from_rotation_y(-a.gun_turn)
+            * Mat4::from_rotation_x(raise - undo);
+        Solved { parts, shins, hand }
     }
 }
 
@@ -1686,5 +1750,207 @@ mod tests {
             "crouched head top {} vs {want}",
             top.y
         );
+    }
+    /// Where the grip is and which way the gun points.
+    fn grip_and_gun(rig: &HumanoidRig, state: &AnimState) -> (Vec3, Vec3) {
+        let hand = rig.right_hand(state);
+        (
+            hand.transform_point3(Vec3::ZERO),
+            hand.transform_vector3(Vec3::NEG_Z),
+        )
+    }
+
+    #[test]
+    fn aiming_down_the_sights_brings_the_gun_up_in_front_of_the_face() {
+        let rig = rig();
+        let hip = AnimState::default();
+        let aimed = AnimState { aim: 1.0, ..hip };
+        let (at_hip, _) = grip_and_gun(&rig, &hip);
+        let (up, gun) = grip_and_gun(&rig, &aimed);
+        let shoulder = rig.joints[Part::ArmRight as usize];
+        let (head_lo, head_hi) = posed_bounds(&rig, Part::Head, &aimed);
+        // Up toward the eye: above the shoulder, below the top of the head,
+        // and higher than at the hip.
+        assert!(up.y > at_hip.y + 0.1, "hand {up} vs {at_hip} at the hip");
+        assert!(up.y > shoulder.y && up.y < head_hi.y, "hand at {up}");
+        // In across the chest toward the face, but still on the right.
+        assert!(up.x < at_hip.x - 0.2 && up.x > 0.0, "hand {up} vs {at_hip}");
+        assert!(up.x < head_hi.x, "hand {up} outside the head {head_hi}");
+        // In front of the face.
+        assert!(up.z < head_lo.z - 0.2, "hand {up} vs face at {}", head_lo.z);
+        // The gun still points exactly along the aim, upright.
+        assert!(close(gun, Vec3::NEG_Z), "gun points {gun}");
+        assert!(close(
+            rig.right_hand(&aimed).transform_vector3(Vec3::Y),
+            Vec3::Y
+        ));
+        // The support arm comes up and in under the gun.
+        let (support_hip, _) = posed_bounds(&rig, Part::ArmLeft, &hip);
+        let (_, support_hi) = posed_bounds(&rig, Part::ArmLeft, &aimed);
+        let (support_lo, _) = posed_bounds(&rig, Part::ArmLeft, &aimed);
+        assert!(
+            support_lo.y > support_hip.y,
+            "{support_lo} vs {support_hip}"
+        );
+        assert!(support_hi.x > 0.0, "support arm reaches x {}", support_hi.x);
+        // The head leans over toward the gun and nods a little.
+        let head = rig.pose(&aimed)[Part::Head as usize];
+        let up_axis = head.transform_vector3(Vec3::Y);
+        assert!(up_axis.x > 0.1, "head up is {up_axis}");
+        assert!(head.transform_vector3(Vec3::NEG_Z).y < -0.05);
+    }
+
+    #[test]
+    fn the_aimed_gun_stays_level_along_the_aim_at_any_pitch() {
+        let rig = rig();
+        for pitch in [-0.6f32, -0.2, 0.0, 0.3, 0.8] {
+            for aim in [0.0, 0.3, 0.5, 0.8, 1.0] {
+                let state = AnimState {
+                    aim,
+                    aim_pitch: pitch,
+                    ..AnimState::default()
+                };
+                let (_, gun) = grip_and_gun(&rig, &state);
+                let limited = pitch.clamp(-ARM_PITCH_LIMIT, ARM_PITCH_LIMIT);
+                let want = vec3(0.0, limited.sin(), -limited.cos());
+                assert!(
+                    close(gun, want),
+                    "pitch {pitch} aim {aim}: gun points {gun}"
+                );
+                // Not rolled: the gun's right stays level.
+                let right = rig.right_hand(&state).transform_vector3(Vec3::X);
+                assert!(
+                    right.y.abs() < 1e-4,
+                    "pitch {pitch} aim {aim}: rolled {right}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aim_blends_are_continuous() {
+        let rig = rig();
+        for base in [
+            AnimState {
+                walk_phase: 1.1,
+                speed: 0.5,
+                aim_pitch: 0.3,
+                ..AnimState::default()
+            },
+            AnimState {
+                crouch: 1.0,
+                ..AnimState::default()
+            },
+            AnimState {
+                prone: 1.0,
+                aim_pitch: -0.2,
+                ..AnimState::default()
+            },
+        ] {
+            let with = |aim: f32| AnimState { aim, ..base };
+            let step = largest_move(&rig, &with(0.49), &with(0.51));
+            assert!(step < 0.01 * rig.height, "aim 0.49 -> 0.51 moves {step}");
+            for k in 0..50 {
+                let (a, b) = (k as f32 / 50.0, (k + 1) as f32 / 50.0);
+                let step = largest_move(&rig, &with(a), &with(b));
+                assert!(step < 0.02 * rig.height, "aim {a} -> {b} moves {step}");
+            }
+            // And the hand frame moves smoothly with it.
+            let (p, q) = (
+                grip_and_gun(&rig, &with(0.49)).0,
+                grip_and_gun(&rig, &with(0.51)).0,
+            );
+            assert!((p - q).length() < 0.01 * rig.height);
+        }
+    }
+
+    #[test]
+    fn the_aimed_pose_works_in_every_stance() {
+        let rig = rig();
+        let stances = [
+            ("stand", AnimState::default()),
+            (
+                "walk",
+                AnimState {
+                    walk_phase: 1.3,
+                    speed: 1.0,
+                    ..AnimState::default()
+                },
+            ),
+            (
+                "crouch",
+                AnimState {
+                    crouch: 1.0,
+                    ..AnimState::default()
+                },
+            ),
+            (
+                "crouch walk",
+                AnimState {
+                    crouch: 1.0,
+                    speed: 0.55,
+                    walk_phase: 2.0,
+                    ..AnimState::default()
+                },
+            ),
+            (
+                "prone",
+                AnimState {
+                    prone: 1.0,
+                    ..AnimState::default()
+                },
+            ),
+            (
+                "crawl",
+                AnimState {
+                    prone: 1.0,
+                    speed: 1.0,
+                    walk_phase: 0.9,
+                    ..AnimState::default()
+                },
+            ),
+            (
+                "jump",
+                AnimState {
+                    lift: 0.3 * 2.7,
+                    ..AnimState::default()
+                },
+            ),
+        ];
+        for (name, hip) in stances {
+            let aimed = AnimState { aim: 1.0, ..hip };
+            // Still on the floor (or off it by exactly the jump).
+            let (lo, hi) = whole_bounds(&rig, &aimed);
+            let (hip_lo, _) = whole_bounds(&rig, &hip);
+            assert!(
+                (lo.y - hip_lo.y).abs() < 1e-3,
+                "{name}: lowest {} vs {}",
+                lo.y,
+                hip_lo.y
+            );
+            // The gun level along the aim, and higher and further in.
+            let (at_hip, _) = grip_and_gun(&rig, &hip);
+            let (up, gun) = grip_and_gun(&rig, &aimed);
+            assert!(close(gun, Vec3::NEG_Z), "{name}: gun points {gun}");
+            assert!(up.x < at_hip.x - 0.1, "{name}: hand {up} vs {at_hip}");
+            assert!(up.y >= at_hip.y - 1e-4, "{name}: hand {up} vs {at_hip}");
+            // In front of the head, under the top of it.
+            let (head_lo, head_hi) = posed_bounds(&rig, Part::Head, &aimed);
+            assert!(up.z < head_lo.z, "{name}: hand {up} head {head_lo}");
+            assert!(up.y < head_hi.y, "{name}: hand {up} head {head_hi}");
+            if hip.prone > 0.0 {
+                // Lower and tighter: still under the prone hitbox top, and
+                // the hand barely rises.
+                assert!(hi.y < metres(&rig, 0.35), "{name}: {} tall", hi.y);
+                assert!(up.y < at_hip.y + 0.1, "{name}: hand {up} vs {at_hip}");
+            }
+            // And dying from it ends the same as dying from the hip.
+            let dead = |state: AnimState| AnimState {
+                death: 1.0,
+                ..state
+            };
+            let moved = largest_move(&rig, &dead(aimed), &dead(hip));
+            assert!(moved < 1e-4, "{name}: dead bodies differ by {moved}");
+        }
     }
 }

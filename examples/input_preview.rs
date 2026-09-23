@@ -209,7 +209,7 @@ impl App {
         }
         match self.menu.frame(&mut self.settings) {
             Some(MenuAction::Resume) => {}
-            Some(MenuAction::Disconnect) => self.title = Some(MainMenu::new()),
+            Some(MenuAction::MainMenu) | Some(MenuAction::QuitGame) => self.title = Some(MainMenu::new()),
             _ => {}
         }
     }

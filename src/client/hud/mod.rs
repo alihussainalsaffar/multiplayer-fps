@@ -5,7 +5,7 @@
 //! `combat` (the crosshair area), `panels` (the corners and edges),
 //! `status` (grenades, stance, net graph), `medals` (the medal banner),
 //! `overlays` (full-screen states), `summary` (the personal end-of-match
-//! panel) and `minimap`.
+//! panel), `minimap` and `scope` (a scoped gun's view once it is up).
 
 mod combat;
 mod medals;
@@ -13,6 +13,7 @@ mod minimap;
 pub mod model;
 mod overlays;
 mod panels;
+pub mod scope;
 mod status;
 pub mod style;
 mod summary;
@@ -37,6 +38,8 @@ const NOTICE_LIFE: f32 = 4.5;
 const TOAST_MAX: usize = 3;
 const TOAST_LIFE: f32 = 1.8;
 const BANNER_LIFE: f32 = 2.2;
+/// The scope lens drifts at most this far off the reticle (design pixels).
+const DRIFT_LIMIT_PX: f32 = scope::DRIFT_LIMIT;
 const FRAG_LIFE: f32 = 1.6;
 const SWITCH_LIFE: f32 = 1.2;
 
@@ -78,6 +81,7 @@ struct Banner {
 pub struct Hud {
     fonts: Fonts,
     vignette: Texture2D,
+    scope: scope::Scope,
     minimap: minimap::Minimap,
     feed: TimedLog<FeedEntry>,
     marker: HitMarker,
@@ -107,6 +111,11 @@ pub struct Hud {
     match_over: bool,
     /// Grenade count last drawn, when it last changed, and whether it rose.
     grenade_seen: Cell<(u8, f32, bool)>,
+    /// The scope's parallax: the view's yaw and pitch and the time last
+    /// drawn, and how far the lens has drifted off the reticle (pixels).
+    scope_drift: Cell<(f32, f32, f32, Vec2)>,
+    /// The breath bar's fade (0..1) and the time it was last eased.
+    breath_fade: Cell<(f32, f32)>,
     /// Ping and frame history, sampled every frame in `draw`.
     net: RefCell<NetGraph>,
     /// The small top-right panel with ping, loss, FPS and snapshot health.
@@ -121,6 +130,7 @@ impl Hud {
         Hud {
             fonts: Fonts::load().await,
             vignette: vignette_texture(),
+            scope: scope::Scope::new(),
             minimap: minimap::Minimap::default(),
             feed: new_feed(),
             marker: HitMarker::default(),
@@ -141,6 +151,8 @@ impl Hud {
             summary: None,
             match_over: false,
             grenade_seen: Cell::new((u8::MAX, f32::NEG_INFINITY, false)),
+            scope_drift: Cell::new((0.0, 0.0, f32::NEG_INFINITY, Vec2::ZERO)),
+            breath_fade: Cell::new((0.0, f32::NEG_INFINITY)),
             net: RefCell::new(NetGraph::default()),
             show_net_graph: false,
             throw_key: "G".to_string(),
@@ -306,6 +318,65 @@ impl Hud {
         }
     }
 
+    /// Just the scope overlay, as `draw` puts it under everything else, for
+    /// a caller that draws no other HUD (the render preview).
+    pub fn draw_scope(&self, state: &ClientState) {
+        self.draw_scope_with(&Ui::now(), state);
+    }
+
+    fn draw_scope_with(&self, ui: &Ui, state: &ClientState) {
+        let me = &state.me;
+        let spec = me.weapon.spec();
+        let s = scope_alpha(spec.scoped, me.aim);
+        let drift = self.scope_drift(ui, state, s > 0.0);
+        if s <= 0.0 {
+            self.breath_fade.set((0.0, state.time));
+            return;
+        }
+        self.scope.draw(ui, s, drift);
+        let r = scope::radius(ui, s);
+        // The next shot charging.
+        let ready = me.since_fire / spec.interval.max(1e-3);
+        scope::draw_readiness(ui, r, ready, me.since_fire - spec.interval, s);
+        // Breath, while it is held or coming back.
+        let breath = scope::Breath {
+            left: me.breath,
+            holding: me.holding_breath,
+            winded: me.winded > 0.0,
+        };
+        let wanted = breath.holding || breath.winded || breath.left < 0.995;
+        let (fade, last) = self.breath_fade.get();
+        let dt = (state.time - last).clamp(0.0, 0.25);
+        let fade = if wanted { (fade + dt * 6.0).min(1.0) } else { (fade - dt * 2.5).max(0.0) };
+        self.breath_fade.set((fade, state.time));
+        scope::draw_breath(ui, r, breath, fade * s);
+    }
+
+    /// How far the scope's lens trails the view as it turns, screen pixels:
+    /// the lens swings against the turn, a little, and settles back. Only
+    /// tracked while `scoped`; otherwise it rests at zero.
+    fn scope_drift(&self, ui: &Ui, state: &ClientState, scoped: bool) -> Vec2 {
+        let me = &state.me;
+        let (yaw, pitch, last, drift) = self.scope_drift.get();
+        let dt = state.time - last;
+        let drift = if scoped && dt > 0.0 && dt < 0.25 {
+            let turn = vec2(
+                crate::client::render::viewmodel::angle_delta(me.yaw, yaw),
+                me.pitch - pitch,
+            ) / dt;
+            // Turning right the lens lags left; looking up it lags down.
+            let limit = ui.px(DRIFT_LIMIT_PX);
+            let want = (vec2(-turn.x, turn.y) * ui.px(9.0)).clamp_length_max(limit);
+            drift + (want - drift) * (1.0 - (-dt * 9.0).exp())
+        } else if scoped {
+            drift
+        } else {
+            Vec2::ZERO
+        };
+        self.scope_drift.set((me.yaw, me.pitch, state.time, drift));
+        drift
+    }
+
     /// Draw the whole 2D overlay. Called after the 3D pass with the default camera set.
     /// `show_scores` is true while Tab is held.
     pub fn draw(&self, state: &ClientState, settings: &Settings, show_scores: bool) {
@@ -316,7 +387,12 @@ impl Hud {
         // Sampled whether shown or not, so turning the graph on shows history.
         self.net.borrow_mut().sample(state.time, state.ping_ms, state.stalled);
 
-        // Screen-edge washes first, under everything else.
+        // A scoped gun's view first: everything else reads over its black
+        // surround, the hurt washes included.
+        if alive && !ended {
+            self.draw_scope_with(&ui, state);
+        }
+        // Screen-edge washes next, under everything else.
         self.draw_washes(&ui, state);
 
         self.minimap.draw(&ui, state, settings);

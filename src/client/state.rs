@@ -55,6 +55,20 @@ pub struct LocalPlayer {
     pub grenades: u8,
     /// Seconds since the last grenade left this hand.
     pub since_throw: f32,
+    /// Aiming down the sights: 0 at the hip, 1 with the sights fully up.
+    /// Eases over the weapon's `ads_time`.
+    pub aim: f32,
+    /// The aim button is held and aiming is allowed right now (not while
+    /// reloading, raising a weapon or dead). Sent to the server.
+    pub aiming: bool,
+    /// How much a scope is swaying right now, 0 (steady) to 1 (winded).
+    pub sway: f32,
+    /// Breath left for steadying a scope, 0..1.
+    pub breath: f32,
+    /// Holding breath this frame (the scope is steady).
+    pub holding_breath: bool,
+    /// Ran out of breath: shaky until this many seconds have passed.
+    pub winded: f32,
 }
 
 impl LocalPlayer {
@@ -80,12 +94,44 @@ impl LocalPlayer {
             vertical_speed: 0.0,
             grenades: GRENADES_START,
             since_throw: 10.0,
+            aim: 0.0,
+            aiming: false,
+            sway: 0.0,
+            breath: 1.0,
+            holding_breath: false,
+            winded: 0.0,
         }
     }
 
     /// The camera position: follows crouching, going prone and jumping.
     pub fn eye(&self) -> Vec3 {
         vec3(self.x, self.eye_height + self.lift, self.y)
+    }
+
+    /// How far aim-down-sights has zoomed the view: 1 at the hip, the
+    /// weapon's `ads_zoom` fully aimed, eased in between. Divide the field
+    /// of view by this (see `zoomed_fov`).
+    pub fn zoom(&self) -> f32 {
+        let t = self.aim * self.aim * (3.0 - 2.0 * self.aim);
+        1.0 + (self.weapon.spec().ads_zoom - 1.0) * t
+    }
+
+    /// The vertical field of view (radians) for a hip-fire field of view,
+    /// narrowed by the current zoom so the image magnifies by exactly it.
+    pub fn zoomed_fov(&self, hip_fov: f32) -> f32 {
+        2.0 * ((hip_fov * 0.5).tan() / self.zoom()).atan()
+    }
+
+    /// How much to scale look input while aiming: matched to the zoom, so
+    /// the view moves the same distance on screen at any magnification,
+    /// times the player's ADS sensitivity (1.0 = exactly matched).
+    pub fn look_scale(&self, ads_sensitivity: f32) -> f32 {
+        (1.0 + (ads_sensitivity - 1.0) * self.aim) / self.zoom()
+    }
+
+    /// Sights fully up: shots get the aimed spread.
+    pub fn aimed(&self) -> bool {
+        self.aim >= 0.999
     }
 
     /// Is this player off the ground?

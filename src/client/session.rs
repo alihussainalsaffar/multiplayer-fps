@@ -46,10 +46,10 @@ pub struct SessionOptions {
 }
 
 pub enum Exit {
-    /// The window was closed.
+    /// The window was closed, or Quit game was chosen.
     Quit,
-    /// The player chose Disconnect in the pause menu.
-    Disconnect,
+    /// The player chose Main menu in the pause menu.
+    MainMenu,
 }
 
 pub async fn run(connection: Connection, settings: &mut Settings, options: SessionOptions) -> Exit {
@@ -108,6 +108,10 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
         };
         // Only ever nudges stick aim; a mouse is never assisted.
         input.apply_aim_assist(&mut intent, &state);
+        // Looking while aimed: slowed with the zoom so it feels the same.
+        let look = state.me.look_scale(settings.ads_sensitivity);
+        intent.turn *= look;
+        intent.look_up *= look;
         if intent.escape {
             menu.open();
             input.grab_mouse(false);
@@ -190,10 +194,14 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
 
         match menu.frame(settings) {
             Some(MenuAction::Resume) => input.grab_mouse(true),
-            Some(MenuAction::Disconnect) => {
+            Some(MenuAction::QuitGame) => {
+                net.send(&ClientMessage::Bye);
+                return Exit::Quit;
+            }
+            Some(MenuAction::MainMenu) => {
                 net.send(&ClientMessage::Bye);
                 input.grab_mouse(false);
-                return Exit::Disconnect;
+                return Exit::MainMenu;
             }
             Some(MenuAction::SettingsChanged) => {
                 pacer.set_cap(if settings.vsync { 0 } else { settings.fps_cap });

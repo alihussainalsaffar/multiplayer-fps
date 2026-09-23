@@ -135,6 +135,7 @@ impl World {
                 player.yaw = action.yaw;
                 player.pitch = action.pitch;
                 player.set_stance(action.stance, now);
+                player.set_aim(action.aim, now);
                 player.lift = if action.stance.can_jump() {
                     action.lift.clamp(0.0, MAX_JUMP_HEIGHT)
                 } else {

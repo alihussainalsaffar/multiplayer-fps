@@ -51,7 +51,29 @@ Enter Name: alice
   | Railgun | 80 | Instant beam that goes through everyone in its line |
   | Rocket launcher | 90 direct, up to 75 splash | A real projectile; splashes and hurts you too if you're close |
 
-- **Frag grenades** (G / LT). They arc, bounce off walls and go off after 2.4 s. You carry up to 4, and ammo pickups give one more.
+- **Aim down sights** (right mouse button / LT, hold or toggle):
+  - The view zooms, the gun comes up to your eye, and the crosshair gives way to the sights.
+  - Every gun carries a real optic (CC0 models): a **red dot** on the pistol and SMG, a **holographic sight** on the shotgun and rocket launcher, and a **sniper scope** on the railgun. Each has a glowing reticle on the aim point.
+  - The railgun's 3× scope view has mil-dots, a soft lens edge, a charge arc and a breath bar.
+  - The scope **sways**, less crouched and prone. **Hold breath** (Shift / L3) steadies it for 4 s, and running out leaves you shaky for a moment.
+  - Enemy snipers show a **scope glint** when their railgun is aimed at you.
+  - You hear aim-in and aim-out gear sounds, a scope click, and breathing.
+  - On a gamepad, aim assist is a little stronger while aimed, and raising the sights near a target settles onto it.
+  - Once the sights are fully up, spread tightens (the SMG to 35%, the shotgun to 70%), and you move slower while aimed.
+  - Each weapon has its own aim-in time (0.15–0.3 s) and zoom:
+
+    | Weapon | Zoom |
+    |---|---|
+    | Pistol | 1.3× |
+    | SMG | 1.35× |
+    | Shotgun | 1.2× |
+    | Railgun | 3× |
+    | Rocket | 1.25× |
+
+  - Look sensitivity is matched to the zoom, with its own multiplier in Settings → Controls.
+  - The server times the aim-in itself, so the tighter spread can't be faked.
+  - Other players (bots included) visibly raise their guns when they aim.
+- **Frag grenades** (G / RB). They arc, bounce off walls and go off after 2.4 s. You carry up to 4, and ammo pickups give one more.
 - **Jump, crouch and prone.** Crouching moves at 55% speed and prone at 28%; both make you a smaller target. The camera eases between heights, and other players visibly crouch, crawl and jump.
 - Health, mega health (overheal to 150) and armour (absorbs two thirds of damage), weapon and ammo pickups, and spawn protection.
 - **Modes**:
@@ -96,16 +118,18 @@ Enter Name: alice
 |---|---|---|
 | Move / look | WASD + mouse (arrows turn) | left / right stick |
 | Fire | left mouse button | RT |
+| Aim down sights | right mouse button | LT |
+| Hold breath (scoped) | Left Shift | L3 (click left stick) |
 | Jump | Space | A |
 | Crouch / prone | C or Left Ctrl / Z | B: tap to crouch, hold to go prone |
-| Grenade | G or middle mouse | LT |
+| Grenade | G or middle mouse | RB |
 | Reload | R | X |
-| Weapons | 1–5, mouse wheel, Q = last | RB / LB, Y = last |
+| Weapons | 1–5, mouse wheel, Q = last | Y = next, LB = previous |
 | Scoreboard / chat | Tab / T or Enter (`/t ` = team) | View |
 | Quick chat | F5–F8 | D-pad |
 | Vector look / FPS and graph | F1 / F3 | |
 | Windowed / fullscreen | F11 | |
-| Pause menu | Esc | Start |
+| Pause menu (Resume, Settings, Main menu, Quit game) | Esc | Start |
 
 **Networking**
 - The server is authoritative. It runs the simulation at 60 Hz and sends snapshots 30 times a second.
@@ -158,20 +182,20 @@ cargo run --release --bin server -- --maze mazes/custom.map
 
 `--help` lists every key.
 
-## Protocol (version 3)
+## Protocol (version 4)
 
 One plain-text message per UDP datagram, readable in any packet capture.
 
 | Direction | Message | Meaning |
 |---|---|---|
 | C→S | `JOIN name skin` | Ask to join |
-| C→S | `POS seq x y yaw pitch stance lift` | Where I am, 30/s. The server drops stale sequence numbers, walls, speeds that are too fast, and moves into other players. |
+| C→S | `POS seq x y yaw pitch stance lift aim` | Where I am, 30/s. The server drops stale sequence numbers, walls, speeds that are too fast, and moves into other players. |
 | C→S | `FIRE yaw pitch view` | Trigger pulled. `view` = the server time my screen showed, for lag compensation. |
 | C→S | `THROW yaw pitch` | Frag grenade |
 | C→S | `SWITCH w`, `RELOAD`, `CHAT team text`, `PING stamp rtt`, `DISCOVER`, `BYE` | |
 | S→C | `WELCOME protocol id mode <map>` | Accepted, with the whole map (grid, theme, spawns, pickups, props) |
 | S→C | `SNAP seq ms phase time scores players pickups projectiles events` | World state, 30/s |
-| S→C | `SHOT shooter weapon seed x y z yaw pitch` | For drawing; pellets are rebuilt from the seed |
+| S→C | `SHOT shooter weapon seed x y z yaw pitch aimed` | For drawing; pellets are rebuilt from the seed (tighter when aimed) |
 | S→C | `PONG`, `INFO`, `FULL`, `REFUSED reason` | |
 
 The client never decides anything. `FIRE` carries an aim, never a victim: the
@@ -183,7 +207,7 @@ server traces the shot itself.
 cargo test
 ```
 
-438 tests:
+474 tests:
 - **Server:** combat, rockets, grenades, lag compensation, pickups, spawns, match flow, bots and movement validation.
 - **Protocol:** round-trips, hostile input, and a fuzz test.
 - **Client core:** prediction, interpolation, the network simulator and the loss meter, the LAN scanner, and the autopilot.

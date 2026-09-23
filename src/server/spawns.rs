@@ -75,6 +75,7 @@ impl World {
         player.stance = Stance::Stand;
         player.prev_stance = Stance::Stand;
         player.lift = 0.0;
+        player.aiming = false;
         player.grenades = GRENADES_START;
         let yaw = player.yaw;
         if let Some(bot) = player.bot.as_mut() {

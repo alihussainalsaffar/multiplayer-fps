@@ -271,6 +271,7 @@ fn movement_is_broadcast_and_stale_or_impossible_moves_are_refused() {
     let pos = |seq, x, y| ClientMessage::Input {
         stance: mfps::game::Stance::Stand,
         lift: 0.0,
+        aim: false,
         seq,
         x,
         y,

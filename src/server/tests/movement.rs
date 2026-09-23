@@ -4,6 +4,7 @@ fn pos(seq: u32, x: f32, y: f32) -> ClientMessage {
     ClientMessage::Input {
         stance: crate::game::Stance::Stand,
         lift: 0.0,
+        aim: false,
         seq,
         x,
         y,
@@ -83,6 +84,7 @@ fn pitch_is_clamped() {
     let message = ClientMessage::Input {
         stance: crate::game::Stance::Stand,
         lift: 0.0,
+        aim: false,
         seq: 1,
         x: 3.5,
         y: 1.5,
@@ -97,6 +99,7 @@ fn pos_in(seq: u32, x: f32, y: f32, stance: crate::game::Stance) -> ClientMessag
     ClientMessage::Input {
         stance,
         lift: 0.0,
+        aim: false,
         seq,
         x,
         y,

@@ -134,10 +134,22 @@ pub const SHAKE_RADIUS: f32 = 9.0;
 /// in front, a little right and below. Their tracers start here rather than
 /// in the middle of their head.
 pub fn remote_muzzle(eye: Vec3, yaw: f32, pitch: f32) -> Vec3 {
+    muzzle_offset(eye, yaw, pitch, vec3(0.08, -0.13, 0.3))
+}
+
+/// The same for a shot fired with the sights up (`Shot::aimed`): the rig
+/// then holds the gun at the cheek (see `rig::ADS_*`), so the muzzle is
+/// further in and nearly at eye height.
+pub fn remote_aimed_muzzle(eye: Vec3, yaw: f32, pitch: f32) -> Vec3 {
+    muzzle_offset(eye, yaw, pitch, vec3(0.06, -0.03, 0.34))
+}
+
+/// `eye` moved `offset` (right, up, forward) in the frame of an aim.
+fn muzzle_offset(eye: Vec3, yaw: f32, pitch: f32, offset: Vec3) -> Vec3 {
     let forward = crate::game::weapons::aim_dir(yaw, pitch);
     let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
     let up = right.cross(forward);
-    eye + forward * 0.3 + right * 0.08 - up * 0.13
+    eye + right * offset.x + up * offset.y + forward * offset.z
 }
 
 #[cfg(test)]
@@ -348,6 +360,22 @@ mod tests {
         let (at, normal) = nearest_surface(&maze, vec3(5.9, 0.5, 1.5), 1.0).unwrap();
         assert_eq!(normal, Vec3::NEG_X);
         assert!((at.x - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn an_aimed_remote_muzzle_is_higher_and_further_in() {
+        let eye = vec3(3.0, 0.64, 3.0);
+        let (hip, aimed) = (
+            remote_muzzle(eye, 0.4, 0.1),
+            remote_aimed_muzzle(eye, 0.4, 0.1),
+        );
+        let forward = crate::game::weapons::aim_dir(0.4, 0.1);
+        let off_axis = |p: Vec3| {
+            let to = p - eye;
+            (to - forward * to.dot(forward)).length()
+        };
+        assert!(off_axis(aimed) < off_axis(hip) * 0.6);
+        assert!(aimed.y > hip.y && (aimed - eye).dot(forward) > 0.3);
     }
 
     #[test]

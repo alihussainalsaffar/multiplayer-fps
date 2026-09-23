@@ -14,7 +14,7 @@ use macroquad::math::vec3;
 use super::state::{ClientState, FxEvent, RemotePlayer, RocketView};
 use crate::game::weapons::{aim_dir, Weapon};
 use crate::game::{Stance, MOVE_SPEED};
-use crate::protocol::{PlayerSnap, ProjectileKind, Snapshot};
+use crate::protocol::{PlayerSnap, ProjectileKind, Snapshot, FLAG_AIMING};
 use crate::rig::AnimState;
 
 /// How far in the past other players are drawn. Two snapshot intervals plus
@@ -37,6 +37,7 @@ struct Track {
     death: f32,
     crouch: f32,
     prone: f32,
+    aim: f32,
     last: Option<(f32, f32)>,
     step_distance: f32,
 }
@@ -153,6 +154,10 @@ impl Interp {
             };
             track.crouch += (want_crouch - track.crouch) * ease;
             track.prone += (want_prone - track.prone) * ease;
+            // Remote sights come up over the weapon's own aim-in time.
+            let aiming = newer.alive() && newer.flags & FLAG_AIMING != 0;
+            let aim_step = dt / newer.weapon.spec().ads_time.max(0.05);
+            track.aim = if aiming { (track.aim + aim_step).min(1.0) } else { (track.aim - aim_step).max(0.0) };
             let lift = lerp(older.lift, newer.lift, t).max(0.0);
             track.death = if newer.alive() {
                 0.0
@@ -187,6 +192,7 @@ impl Interp {
                     crouch: track.crouch,
                     prone: track.prone,
                     lift,
+                    aim: track.aim,
                 },
             });
         }

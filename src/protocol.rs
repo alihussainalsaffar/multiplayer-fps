@@ -1,4 +1,4 @@
-//! The UDP wire protocol, version 3: one plain-text message per datagram.
+//! The UDP wire protocol, version 4: one plain-text message per datagram.
 //!
 //! Text rather than binary on purpose: every packet can be read by eye in a
 //! capture, which made the protocol easy to build and is easy to audit. Fields
@@ -7,10 +7,11 @@
 //!
 //! Client -> server
 //!   JOIN name skin              ask to join
-//!   POS seq x y yaw pitch stance lift
+//!   POS seq x y yaw pitch stance lift aim
 //!                               where I am; seq lets the server drop stale
 //!                               ones, stance 0/1/2 stand/crouch/prone, lift
-//!                               how high off the floor a jump has me
+//!                               how high off the floor a jump has me, aim 1
+//!                               while I hold aim-down-sights
 //!   FIRE yaw pitch view         I pulled the trigger aiming here, seeing the
 //!                               world as it was at server time `view` (ms),
 //!                               so the server can rewind for lag compensation
@@ -26,7 +27,7 @@
 //! Server -> client
 //!   WELCOME protocol id mode <map>          accepted; the whole map follows
 //!   SNAP seq ms phase time teams players pickups projectiles events
-//!   SHOT shooter weapon seed x y z yaw pitch
+//!   SHOT shooter weapon seed x y z yaw pitch aimed
 //!   PONG stamp
 //!   INFO protocol mode players max map      for the LAN browser
 //!   FULL | REFUSED reason
@@ -42,13 +43,15 @@ use crate::game::{GameMode, Map, MatchPhase, Stance, Team, Weapon};
 
 pub const DEFAULT_PORT: u16 = 34254;
 pub const MAX_PLAYERS: usize = 16;
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// `PlayerSnap::flags` bits.
 pub const FLAG_ALIVE: u8 = 1;
 pub const FLAG_RELOADING: u8 = 2;
 pub const FLAG_PROTECTED: u8 = 4;
 pub const FLAG_BOT: u8 = 8;
+/// Holding aim-down-sights (the sights may still be coming up).
+pub const FLAG_AIMING: u8 = 16;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientMessage {
@@ -62,6 +65,8 @@ pub enum ClientMessage {
         stance: Stance,
         /// Height of the feet above the floor: non-zero only mid-jump.
         lift: f32,
+        /// Holding aim-down-sights. The server times the aim-in itself.
+        aim: bool,
     },
     /// `view_ms` is the server time the shooter's screen showed when they
     /// fired (their interpolation point), for lag compensation.
@@ -222,6 +227,8 @@ pub struct Shot {
     pub origin: (f32, f32, f32),
     pub yaw: f32,
     pub pitch: f32,
+    /// Fired with the sights fully up: the tighter aimed spread.
+    pub aimed: bool,
 }
 
 /// What a LAN browser lists for one server.
@@ -315,14 +322,16 @@ impl ClientMessage {
                 pitch,
                 stance,
                 lift,
+                aim,
             } => format!(
-                "POS {seq} {} {} {} {} {} {}",
+                "POS {seq} {} {} {} {} {} {} {}",
                 num(*x),
                 num(*y),
                 num(*yaw),
                 num(*pitch),
                 stance.code(),
-                num(*lift)
+                num(*lift),
+                flag(*aim)
             ),
             ClientMessage::Fire {
                 yaw,
@@ -362,6 +371,7 @@ impl ClientMessage {
                 pitch: parse_f32(words.next()?)?,
                 stance: Stance::from_code(words.next()?.parse().ok()?)?,
                 lift: parse_f32(words.next()?)?,
+                aim: parse_flag(words.next()?)?,
             },
             "FIRE" => ClientMessage::Fire {
                 yaw: parse_f32(words.next()?)?,
@@ -657,7 +667,7 @@ impl ServerMessage {
             } => format!("WELCOME {protocol} {id} {} {}", mode.code(), map.encode()),
             ServerMessage::Snapshot(snapshot) => snapshot.encode(),
             ServerMessage::Shot(shot) => format!(
-                "SHOT {} {} {} {} {} {} {} {}",
+                "SHOT {} {} {} {} {} {} {} {} {}",
                 shot.shooter,
                 shot.weapon.index(),
                 shot.seed,
@@ -665,7 +675,8 @@ impl ServerMessage {
                 num(shot.origin.1),
                 num(shot.origin.2),
                 num(shot.yaw),
-                num(shot.pitch)
+                num(shot.pitch),
+                flag(shot.aimed)
             ),
             ServerMessage::Pong { stamp } => format!("PONG {stamp}"),
             ServerMessage::Info(info) => format!(
@@ -698,7 +709,7 @@ impl ServerMessage {
             }
             "SNAP" => Some(ServerMessage::Snapshot(Box::new(Snapshot::decode(rest)?))),
             "SHOT" => {
-                if rest.len() != 8 {
+                if rest.len() != 9 {
                     return None;
                 }
                 Some(ServerMessage::Shot(Shot {
@@ -708,6 +719,7 @@ impl ServerMessage {
                     origin: (parse_f32(rest[3])?, parse_f32(rest[4])?, parse_f32(rest[5])?),
                     yaw: parse_f32(rest[6])?,
                     pitch: parse_f32(rest[7])?,
+                    aimed: parse_flag(rest[8])?,
                 }))
             }
             "PONG" if rest.len() == 1 => Some(ServerMessage::Pong {
@@ -852,6 +864,7 @@ mod tests {
                 pitch: 0.125,
                 stance: Stance::Prone,
                 lift: 0.25,
+                aim: true,
             },
             ClientMessage::Fire {
                 yaw: 3.125,
@@ -958,6 +971,7 @@ mod tests {
             origin: (1.5, 0.64, 2.5),
             yaw: 1.25,
             pitch: -0.125,
+            aimed: true,
         };
         let Some(ServerMessage::Shot(back)) = ServerMessage::decode(&ServerMessage::Shot(shot.clone()).encode())
         else {

@@ -1,8 +1,9 @@
 //! A look at the character rig's stances, with no game around it.
 //!
 //! Poses a row of Kenney characters - standing, crouched, crouch-walking,
-//! prone, crawling, jumping and dead from prone - each holding a gun where
-//! `HumanoidRig::right_hand` says, and draws the gameplay hitbox for each
+//! prone, crawling, jumping and dead from prone, then aiming down the sights
+//! standing, crouched and prone, and one bringing the sights up and down -
+//! each holding a gun (with its optic) where `HumanoidRig::right_hand` says, and draws the gameplay hitbox for each
 //! stance over it (the body cylinder and the head sphere from
 //! `game::trace`), so the pose can be checked against what a shot hits.
 //! The top half is a side view (the hitboxes read as boxes and circles), the
@@ -23,6 +24,7 @@ use macroquad::miniquad::{Comparison, PipelineParams, ShaderSource, TextureWrap}
 use macroquad::models::{draw_mesh, Mesh};
 use macroquad::prelude::*;
 
+use mfps::client::render::optics;
 use mfps::client::render::viewmodel::layout;
 use mfps::game::trace::{BODY_RADIUS, HEAD_RADIUS};
 use mfps::game::{Stance, Weapon, PLAYER_HEIGHT};
@@ -184,6 +186,46 @@ fn poses() -> Vec<Pose> {
             },
         },
         Pose {
+            label: "stand ADS",
+            stance: Stance::Stand,
+            state: |t| AnimState {
+                aim: 1.0,
+                time: t,
+                ..AnimState::default()
+            },
+        },
+        Pose {
+            label: "crouch ADS",
+            stance: Stance::Crouch,
+            state: |t| AnimState {
+                crouch: 1.0,
+                aim: 1.0,
+                time: t,
+                ..AnimState::default()
+            },
+        },
+        Pose {
+            label: "prone ADS",
+            stance: Stance::Prone,
+            state: |t| AnimState {
+                prone: 1.0,
+                aim: 1.0,
+                time: t,
+                ..AnimState::default()
+            },
+        },
+        Pose {
+            label: "aim in/out",
+            stance: Stance::Stand,
+            state: |t| AnimState {
+                // Up and down once every two seconds, dwelling at each end.
+                aim: ((t * std::f32::consts::PI).sin() * 1.6).clamp(-0.5, 0.5) + 0.5,
+                aim_pitch: 0.2,
+                time: t,
+                ..AnimState::default()
+            },
+        },
+        Pose {
             label: "dead (prone)",
             stance: Stance::Prone,
             state: |t| AnimState {
@@ -264,7 +306,7 @@ fn draw_hitbox(at: Vec3, stance: Stance, lift: f32) {
 fn draw_scene(
     rig: &HumanoidRig,
     skin: &Texture2D,
-    gun: (&Model, &Texture2D),
+    gun: (&Model, &Texture2D, &Model),
     material: &Material,
     t: f32,
     hitboxes: bool,
@@ -302,6 +344,18 @@ fn draw_scene(
             * Mat4::from_translation(-grip);
         gun.0.append_to(&mut held, frame, WHITE);
         draw_mesh(&held);
+        // Its red dot, on the rail where the game mounts it.
+        let mut sight = Mesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            texture: None,
+        };
+        gun.2.append_to(
+            &mut sight,
+            frame * optics::mount(Weapon::Smg).matrix(),
+            WHITE,
+        );
+        draw_mesh(&sight);
     }
     gl_use_default_material();
 
@@ -343,6 +397,16 @@ async fn run() {
         .expect("gun parses")
         .model;
     let gun_tex = texture("assets/models/weapons/colormap.png").await;
+    // The SMG's red dot (the body only: the glass needs the game's blending).
+    let sight = std::fs::read_to_string("assets/models/optics/red-dot.obj")
+        .ok()
+        .and_then(|text| {
+            let mtl = std::fs::read_to_string("assets/models/optics/red-dot.mtl").ok();
+            obj::load_groups(&text, mtl.as_deref()).ok()
+        })
+        .and_then(|groups| optics::from_groups(optics::Optic::RedDot, groups, Vec2::ZERO))
+        .unwrap_or_else(|| optics::build(optics::Optic::RedDot, Vec2::ZERO))
+        .body;
 
     let material = solid_material();
     let started = get_time();
@@ -362,7 +426,12 @@ async fn run() {
             i as f32 * SPACING
         });
         // How far the cameras stand back: the whole row, or one character.
-        let back = if only.is_some() { 0.45 } else { 1.0 };
+        // (The whole row was framed for eight; it has grown since.)
+        let back = if only.is_some() {
+            0.45
+        } else {
+            (poses().len() as f32 / 8.0).max(1.0)
+        };
 
         // Top: side view, long lens so heights compare across the row.
         let half = (w as f32) / (h as f32 * 0.5);
@@ -376,7 +445,14 @@ async fn run() {
             ..Default::default()
         };
         set_camera(&side);
-        draw_scene(&rig, &skin, (&gun_model, &gun_tex), &material, t, true);
+        draw_scene(
+            &rig,
+            &skin,
+            (&gun_model, &gun_tex, &sight),
+            &material,
+            t,
+            true,
+        );
 
         // Bottom: three-quarter view from in front and to the side.
         set_camera(&Camera3D {
@@ -388,7 +464,14 @@ async fn run() {
             viewport: Some((0, 0, w, h / 2)),
             ..Default::default()
         });
-        draw_scene(&rig, &skin, (&gun_model, &gun_tex), &material, t, false);
+        draw_scene(
+            &rig,
+            &skin,
+            (&gun_model, &gun_tex, &sight),
+            &material,
+            t,
+            false,
+        );
 
         set_default_camera();
         // Labels over each character in the side view.

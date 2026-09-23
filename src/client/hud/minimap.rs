@@ -155,9 +155,11 @@ impl Minimap {
         if state.me.alive {
             let me = to_screen(state.me.x, state.me.y);
             let yaw = state.me.yaw;
-            // View cone: the real horizontal field of view.
+            // View cone: the real horizontal field of view, narrowed while
+            // aiming down the sights.
             let aspect = ui.sw / ui.sh.max(1.0);
-            let half_h = ((settings.fov.to_radians() * 0.5).tan() * aspect).atan();
+            let fov = state.me.zoomed_fov(settings.fov.to_radians());
+            let half_h = ((fov * 0.5).tan() * aspect).atan();
             let reach = cell * 4.5;
             const SEGMENTS: usize = 6;
             let cone = alpha(ACCENT, 0.16);

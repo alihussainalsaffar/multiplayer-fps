@@ -16,11 +16,12 @@ mod actors;
 mod batch;
 mod fx;
 mod library;
+pub mod optics;
 mod shader;
 pub mod viewmodel;
 mod world;
 
-use macroquad::models::draw_mesh;
+use macroquad::models::{draw_mesh, Mesh};
 use macroquad::prelude::*;
 
 use crate::client::effects::{Effects, FLASH_TIME};
@@ -28,16 +29,35 @@ use crate::client::settings::Settings;
 use crate::client::state::ClientState;
 use crate::game::weapons::aim_dir;
 use crate::game::{Map, Theme};
+use crate::mesh3d::Model;
 use crate::protocol::ProjectileKind;
 
 use actors::{Bodies, Tumbles};
 use batch::{billboard, rgba, ribbon, Batch};
 use library::{Library, Sprite};
 use shader::{Atmosphere, Materials, PointLight, MAX_LIGHTS};
-use viewmodel::{angle_delta, camera_frame, layout, view_pose, wobble, Sway, SWAY_LIMIT};
+use viewmodel::{
+    aim_blend, angle_delta, camera_frame, held_pose, hidden, layout, lens, wobble, Sway,
+    SWAY_LIMIT,
+};
+
+pub use optics::{reticle, Reticle};
 use world::World;
 
 pub use viewmodel::muzzle_point;
+
+/// Stamp a viewmodel part into `mesh` at `pose`, lit as at `lit_pose` when
+/// `squeezed` (the zoom lens bends normals; see `viewmodel::lens`).
+fn append_lit(mesh: &mut Mesh, model: &Model, pose: Mat4, lit_pose: Mat4, squeezed: bool) {
+    let start = mesh.vertices.len();
+    model.append_to(mesh, pose, WHITE);
+    if squeezed {
+        for (drawn, source) in mesh.vertices[start..].iter_mut().zip(&model.vertices) {
+            let n = lit_pose.transform_vector3(source.normal.truncate());
+            drawn.normal = n.extend(source.normal.w);
+        }
+    }
+}
 
 /// The colour everything takes in the 1974 view: phosphor green.
 const PHOSPHOR: [f32; 3] = [0.35, 1.0, 0.45];
@@ -102,6 +122,10 @@ pub struct Renderer {
     /// Smoke draw order, reused.
     order: Vec<(f32, u16)>,
     sway: Sway,
+    /// The spring the sights settle on: position and speed, in aim-blend
+    /// units, and the blend it last followed.
+    aim_spring: (f32, f32),
+    last_aim: f32,
     last_yaw: f32,
     last_pitch: f32,
     last_time: f32,
@@ -141,6 +165,8 @@ impl Renderer {
             chosen: Vec::with_capacity(MAX_LIGHTS),
             order: Vec::with_capacity(crate::client::effects::MAX_PARTICLES),
             sway: Sway::default(),
+            aim_spring: (0.0, 0.0),
+            last_aim: 0.0,
             last_yaw: 0.0,
             last_pitch: 0.0,
             last_time: 0.0,
@@ -174,6 +200,7 @@ impl Renderer {
         let dt = (t - self.last_time).clamp(1e-4, 0.1);
         self.last_time = t;
         self.update_sway(me.yaw, me.pitch, dt);
+        self.update_settle(aim_blend(me), dt);
 
         // ---- camera: bob, shake, and a fall to the floor on death
         let shake = effects.shake();
@@ -212,7 +239,10 @@ impl Renderer {
         let (sr, cr) = roll.sin_cos();
         let (right, up) = (right * cr - up * sr, up * cr + right * sr);
 
-        let fovy = settings.fov.to_radians();
+        // Aiming down the sights narrows the view by the weapon's zoom. The
+        // world, the 1974 vectors and every screen-constant line width take
+        // the narrowed angle; the viewmodel undoes it (`viewmodel::lens`).
+        let fovy = me.zoomed_fov(settings.fov.to_radians());
         let reach = if classic { 40.0 } else { pal.fog_end + 1.0 };
         clear_background(pal.clear);
         set_camera(&Camera3D {
@@ -251,7 +281,7 @@ impl Renderer {
         );
         actors::pickups(b, &view, state, &self.lib);
         actors::rockets(b, &view, state, &self.lib, &mut self.tumbles);
-        if !classic && me.alive {
+        if !classic && me.alive && !hidden(me) {
             self.viewmodel(state, eye, yaw, pitch, &view);
         }
         let b = &mut self.batches;
@@ -326,25 +356,77 @@ impl Renderer {
         let target = Sway {
             yaw: (yaw_rate * 0.012).clamp(-SWAY_LIMIT, SWAY_LIMIT),
             pitch: (-pitch_rate * 0.012).clamp(-SWAY_LIMIT, SWAY_LIMIT),
+            ..Sway::default()
         };
         let k = 1.0 - (-dt * 10.0).exp();
         self.sway.yaw += (target.yaw - self.sway.yaw) * k;
         self.sway.pitch += (target.pitch - self.sway.pitch) * k;
     }
 
+    /// The sights arriving and leaving: a lightly damped spring follows the
+    /// aim blend, and how far it runs past is the settle; the blend's own
+    /// rate, smoothed, is the tilt.
+    fn update_settle(&mut self, aim: f32, dt: f32) {
+        const STIFFNESS: f32 = 24.0;
+        const DAMPING: f32 = 0.38;
+        // Small fixed steps: a long frame must not blow the spring up.
+        let steps = (dt / (1.0 / 240.0)).ceil().max(1.0);
+        let h = dt / steps;
+        let (mut x, mut v) = self.aim_spring;
+        for _ in 0..steps as usize {
+            let a = STIFFNESS * STIFFNESS * (aim - x) - 2.0 * DAMPING * STIFFNESS * v;
+            v += a * h;
+            x += v * h;
+        }
+        self.aim_spring = (x, v);
+        let rate = (aim - self.last_aim) / dt;
+        self.last_aim = aim;
+        let k = 1.0 - (-dt * 18.0).exp();
+        self.sway.tilt += (rate - self.sway.tilt) * k;
+        self.sway.settle = x - aim;
+    }
+
     fn viewmodel(&mut self, state: &ClientState, eye: Vec3, yaw: f32, pitch: f32, view: &View) {
         let me = &state.me;
         let mdl = &self.lib.weapons[me.weapon.index() as usize];
-        let pose = camera_frame(eye, yaw, pitch) * view_pose(me, self.sway, state.time);
+        let frame = camera_frame(eye, yaw, pitch);
+        let held = held_pose(me, self.sway, state.time);
+        // Drawn through the lens that undoes the zoom, so the gun keeps its
+        // size on screen; lit as it really is, so its shading does not
+        // change as the squeeze does.
+        let drawn = lens(me) * held;
+        let pose = frame * drawn;
+        let lit_pose = frame * held;
         let mesh =
             self.batches.lit[mdl.tex].room(mdl.model.vertices.len(), mdl.model.indices.len());
-        mdl.model.append_to(mesh, pose, WHITE);
+        append_lit(mesh, &mdl.model, pose, lit_pose, me.aim > 0.0);
+
+        // The sight on the rail: body with the gun, glass see-through, and
+        // the glowing reticle inside it.
+        let mount = optics::mount(me.weapon);
+        let optic = &self.lib.optics[optics::index(mount.optic)];
+        let on_rail = mount.matrix();
+        let mesh = self.batches.lit[library::UNTEXTURED]
+            .room(optic.body.vertices.len(), optic.body.indices.len());
+        append_lit(mesh, &optic.body, pose * on_rail, lit_pose * on_rail, me.aim > 0.0);
+        let mesh = self
+            .batches
+            .soft
+            .room(optic.glass.vertices.len(), optic.glass.indices.len());
+        optic.glass.append_to(mesh, pose * on_rail, WHITE);
+        if let Some(dot) = reticle(&mount, drawn) {
+            self.reticle(&mount, &dot, frame, me.zoom(), view);
+        }
+
         if me.since_fire < FLASH_TIME {
             let muzzle = pose.transform_point3(layout(me.weapon).muzzle);
+            // World-sized sprites are magnified by the zoom; shrink them by
+            // it so the flash stays the gun's size too.
+            let unzoom = 1.0 / me.zoom().max(1.0);
             let size = match me.weapon {
                 crate::game::Weapon::Shotgun | crate::game::Weapon::Rocket => 0.03,
                 _ => 0.022,
-            };
+            } * unzoom;
             actors::muzzle_flash(&mut self.batches, view, muzzle, me.weapon, size, state.time);
             // A short spike of flame out along the barrel gives it direction.
             let aim = pose
@@ -358,11 +440,41 @@ impl Renderer {
                 muzzle,
                 muzzle + aim * 0.05,
                 eye,
-                (size * 0.8, 0.002),
+                (size * 0.8, 0.002 * unzoom),
                 Sprite::Beam.uv(),
                 hot,
                 cold,
             );
+        }
+    }
+
+    /// The glowing reticle of a red dot or holographic sight, where
+    /// `optics::reticle` found it: emissive and additive (so neither lights
+    /// nor fog touch it), and depth-tested, so the housing still hides it at
+    /// the edge of the window. Sized in screen terms, whatever the zoom.
+    fn reticle(&mut self, mount: &optics::Mount, dot: &Reticle, frame: Mat4, zoom: f32, view: &View) {
+        let at = frame.transform_point3(dot.at);
+        // Radians on screen to world units at this distance, undoing the zoom.
+        let angle = |radians: f32| radians * dot.distance / zoom.max(1.0);
+        let a = dot.strength;
+        let mesh = self.batches.glow.room(16, 24);
+        let (right, up) = (view.right, view.up);
+        let core = rgba([1.0, 0.55, 0.45, a]);
+        let red = rgba([1.0, 0.1, 0.05, 0.75 * a]);
+        let halo = rgba([1.0, 0.08, 0.04, 0.3 * a]);
+        match mount.optic {
+            optics::Optic::Holo => {
+                // The ring and its centre dot.
+                billboard(mesh, at, right, up, angle(0.034), 0.0, Sprite::Ring.uv(), red);
+                billboard(mesh, at, right, up, angle(0.04), 0.0, Sprite::Ring.uv(), halo);
+                billboard(mesh, at, right, up, angle(0.004), 0.0, Sprite::Dot.uv(), core);
+                billboard(mesh, at, right, up, angle(0.009), 0.0, Sprite::Dot.uv(), halo);
+            }
+            _ => {
+                billboard(mesh, at, right, up, angle(0.006), 0.0, Sprite::Dot.uv(), core);
+                billboard(mesh, at, right, up, angle(0.011), 0.0, Sprite::Dot.uv(), red);
+                billboard(mesh, at, right, up, angle(0.024), 0.0, Sprite::Dot.uv(), halo);
+            }
         }
     }
 

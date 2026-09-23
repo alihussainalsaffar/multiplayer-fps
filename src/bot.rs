@@ -55,6 +55,8 @@ const MAX_STEP: f32 = 0.25;
 const CROUCH_RANGE: f32 = 6.0;
 /// ...on this share of the enemies it engages there.
 const CROUCH_CHANCE: f32 = 0.4;
+/// Bots aim down the sights at enemies further than this.
+const ADS_RANGE: f32 = 6.0;
 /// Grenades go at enemies this far away: well beyond its own blast (a
 /// grenade bounces, and one that rolls back is a suicide), near enough to
 /// land the throw.
@@ -184,6 +186,8 @@ pub struct BotAction {
     /// How the bot holds itself, and its feet off the floor mid-hop.
     pub stance: Stance,
     pub lift: f32,
+    /// Aiming down the sights (at range, with anything but the rocket).
+    pub aim: bool,
 }
 
 pub struct Bot {
@@ -298,6 +302,7 @@ impl Bot {
             reload: false,
             stance: self.stance,
             lift: 0.0,
+            aim: false,
         };
         let wants_health = view.health < LOW_HEALTH && !view.health_pickups.is_empty();
 
@@ -366,6 +371,9 @@ impl Bot {
             self.strafe(view, want_yaw, speed, dt)
         };
         (action.x, action.y) = moved;
+
+        // Sights up for a fight at range, the way a player would.
+        action.aim = distance > ADS_RANGE && view.weapon != Weapon::Rocket && !wants_health;
 
         let on_target = angle_difference(want_yaw, self.yaw).abs()
             <= (BODY_RADIUS / distance).atan() + profile.slack

@@ -17,6 +17,8 @@ use crate::mesh3d::{self, Model};
 use crate::obj;
 use crate::rig::HumanoidRig;
 
+use super::optics::{self, OpticModel};
+
 /// Index into [`Library::textures`]. 0 is "no texture" (plain vertex colour).
 pub type TexId = usize;
 pub const UNTEXTURED: TexId = 0;
@@ -57,6 +59,9 @@ pub struct Library {
     pub eye: Mdl,
     /// Indexed by `Weapon::index()`.
     pub weapons: Vec<Mdl>,
+    /// The sights the guns carry, indexed by `optics::index`: bodies drawn
+    /// untextured, glass on the effects sheet.
+    pub optics: [OpticModel; 3],
     pub projectile: Mdl,
     pub health: Mdl,
     pub armor: Mdl,
@@ -131,6 +136,7 @@ impl Library {
             skins: Vec::new(),
             eye: Mdl::new(mesh3d::sphere_model(14, 22), UNTEXTURED),
             weapons: Vec::new(),
+            optics: optics::ALL.map(|optic| optics::build(optic, solid_texel())),
             projectile: Mdl::new(Model::new(), UNTEXTURED),
             health: Mdl::new(Model::new(), UNTEXTURED),
             armor: Mdl::new(Model::new(), UNTEXTURED),
@@ -181,6 +187,11 @@ impl Library {
             let loaded = lib.model("models/weapons", weapon.code()).await;
             let mdl = loaded.unwrap_or_else(|| fallback_weapon(weapon));
             lib.weapons.push(mdl);
+        }
+        for optic in optics::ALL {
+            if let Some(loaded) = optic_file(optic).await {
+                lib.optics[optics::index(optic)] = loaded;
+            }
         }
         lib.projectile = lib
             .model("models/weapons", "rocket-projectile")
@@ -280,6 +291,26 @@ impl Library {
             .await?;
         Some(Skin { rig, tex })
     }
+}
+
+/// An optic from `assets/models/optics/`, or None to keep the built-in one.
+async fn optic_file(optic: optics::Optic) -> Option<OpticModel> {
+    let (name, _) = optics::asset(optic);
+    let text = load_string(&asset_path(&format!("models/optics/{name}.obj")))
+        .await
+        .ok()?;
+    let mtl = load_string(&asset_path(&format!("models/optics/{name}.mtl")))
+        .await
+        .ok();
+    let groups = obj::load_groups(&text, mtl.as_deref()).ok()?;
+    optics::from_groups(optic, groups, solid_texel())
+}
+
+/// A UV in the middle of the effects sheet's solid white cell, for flat
+/// see-through surfaces drawn with the soft pass.
+fn solid_texel() -> Vec2 {
+    let uv = Sprite::Solid.uv();
+    vec2((uv.u0 + uv.u1) * 0.5, (uv.v0 + uv.v1) * 0.5)
 }
 
 /// The first `map_Kd` file an MTL names.

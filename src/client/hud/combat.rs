@@ -48,11 +48,17 @@ impl Hud {
     fn draw_crosshair(&self, ui: &Ui, state: &ClientState, settings: &Settings, c: Vec2) {
         let me = &state.me;
         let weapon = me.weapon;
+        // The sights (or the scope) take over from the crosshair as they
+        // come up; the reload ring below stays.
+        let shown = crosshair_alpha(weapon.spec().scoped, me.aim);
         let color = hex_color(settings.crosshair_color);
+        let color = alpha(color, color.a * shown);
         let o = ui.px(1.0).max(1.0);
         let thick = ui.px(2.0).max(1.5);
         let kick = fire_kick(me.since_fire) + me.recoil.clamp(0.0, 1.0) * 0.5;
-        let cone = weapon.spec().spread * pixels_per_radian(settings.fov, ui.sh);
+        // The real cone at the real (zoomed) field of view.
+        let fov = me.zoomed_fov(settings.fov.to_radians()).to_degrees();
+        let cone = aimed_spread(weapon, me.aim) * pixels_per_radian(fov, ui.sh);
 
         let cross = |gap: f32, len: f32| {
             for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
@@ -62,6 +68,7 @@ impl Hud {
         };
 
         match weapon {
+            _ if shown <= 0.004 => {}
             Weapon::Pistol => {
                 let gap = cone.max(ui.px(4.0)) + kick * ui.px(7.0);
                 cross(gap, ui.px(7.0));

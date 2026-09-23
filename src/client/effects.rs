@@ -24,7 +24,8 @@ use crate::game::Weapon;
 pub use pool::{Aging, Capped, Ring};
 pub use records::*;
 pub use shots::{
-    explosion_shake, fit_on_face, nearest_surface, remote_muzzle, surface_normal, trace_pellet,
+    explosion_shake, fit_on_face, nearest_surface, remote_aimed_muzzle, remote_muzzle, surface_normal,
+    trace_pellet,
     PelletEnd,
 };
 use spawn::Dice;
@@ -158,7 +159,11 @@ impl Effects {
         let start = if mine {
             muzzle_point(&state.me)
         } else {
-            remote_muzzle(origin, shot.yaw, shot.pitch)
+            if shot.aimed {
+                remote_aimed_muzzle(origin, shot.yaw, shot.pitch)
+            } else {
+                remote_muzzle(origin, shot.yaw, shot.pitch)
+            }
         };
 
         if !mine {
@@ -232,7 +237,7 @@ impl Effects {
 
         let mut targets = std::mem::take(&mut self.scratch);
         fill_targets(&mut targets, state, shot.shooter);
-        let pellets = pellet_directions(weapon, shot.yaw, shot.pitch, shot.seed);
+        let pellets = pellet_directions(weapon, shot.yaw, shot.pitch, shot.seed, shot.aimed);
         let count = pellets.len();
         for (index, dir) in pellets.into_iter().enumerate() {
             let end = trace_pellet(
@@ -332,6 +337,7 @@ mod tests {
                 origin: (1.5, 0.64, 1.5),
                 yaw: i as f32 * 0.37,
                 pitch: -0.1,
+                aimed: false,
             };
             fx.handle(&FxEvent::Shot { shot, mine: false }, &state);
             if i % 10 == 0 {
@@ -438,6 +444,7 @@ mod tests {
             origin: (1.5, 0.64, 1.5),
             yaw: 0.0,
             pitch: 0.0,
+            aimed: false,
         };
         fx.handle(
             &FxEvent::Shot {

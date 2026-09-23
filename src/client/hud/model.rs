@@ -418,6 +418,48 @@ pub fn fire_kick(since_fire: f32) -> f32 {
     }
 }
 
+// ----------------------------------------------------- aiming down sights
+
+/// A non-scoped gun's crosshair is fully gone at this aim: its sights are
+/// the crosshair now.
+pub const CROSSHAIR_GONE: f32 = 0.7;
+/// A scoped gun's scope comes in from this aim (the viewmodel is hidden past
+/// it, see `render::viewmodel::SCOPE_HIDE`) and is fully up at 1.
+pub const SCOPE_IN: f32 = crate::client::render::viewmodel::SCOPE_HIDE;
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How much of the crosshair shows at this aim (0 hip .. 1 sights up). An
+/// iron-sighted gun fades it out as the sights come up; a scoped gun keeps
+/// it until the scope's own reticle takes over.
+pub fn crosshair_alpha(scoped: bool, aim: f32) -> f32 {
+    if scoped {
+        1.0 - scope_alpha(true, aim)
+    } else {
+        1.0 - smoothstep(aim / CROSSHAIR_GONE)
+    }
+}
+
+/// How far the scope overlay has faded in at this aim: nothing below
+/// [`SCOPE_IN`], all of it at 1. Always 0 for a gun without a scope.
+pub fn scope_alpha(scoped: bool, aim: f32) -> f32 {
+    if scoped {
+        smoothstep((aim - SCOPE_IN) / (1.0 - SCOPE_IN))
+    } else {
+        0.0
+    }
+}
+
+/// The share of the hip-fire spread a shot has at this aim, for the
+/// crosshair's cone: the weapon's `ads_spread` fully aimed.
+pub fn aimed_spread(weapon: Weapon, aim: f32) -> f32 {
+    let spec = weapon.spec();
+    spec.spread * (1.0 + (spec.ads_spread - 1.0) * smoothstep(aim))
+}
+
 // ---------------------------------------------------------------- medals
 
 /// Seconds a medal takes to pop in, stays up, and fades out.
@@ -1079,5 +1121,45 @@ mod tests {
         // A clock that jumps back starts a fresh graph.
         g.sample(0.0, 20, false);
         assert_eq!(g.bins().len(), 0);
+    }
+    #[test]
+    fn the_crosshair_fades_as_the_sights_come_up() {
+        // Iron sights: all there at the hip, gone by CROSSHAIR_GONE, and
+        // falling the whole way in between.
+        assert_eq!(crosshair_alpha(false, 0.0), 1.0);
+        assert_eq!(crosshair_alpha(false, CROSSHAIR_GONE), 0.0);
+        assert_eq!(crosshair_alpha(false, 1.0), 0.0);
+        let mut last = 1.0;
+        for step in 1..=70 {
+            let a = crosshair_alpha(false, step as f32 / 100.0);
+            assert!(a <= last, "rises at {step}");
+            last = a;
+        }
+        assert!((crosshair_alpha(false, 0.35) - 0.5).abs() < 0.01);
+        // No scope, no overlay.
+        for aim in [0.0, 0.5, 1.0] {
+            assert_eq!(scope_alpha(false, aim), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_scoped_gun_keeps_its_crosshair_until_the_scope_takes_over() {
+        assert_eq!(crosshair_alpha(true, 0.7), 1.0);
+        assert_eq!(scope_alpha(true, SCOPE_IN), 0.0);
+        assert_eq!(scope_alpha(true, 1.0), 1.0);
+        assert_eq!(crosshair_alpha(true, 1.0), 0.0);
+        // A cross-fade: the two always add up to one.
+        for step in 0..=20 {
+            let aim = step as f32 / 20.0;
+            assert!((crosshair_alpha(true, aim) + scope_alpha(true, aim) - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn the_crosshair_cone_tightens_to_the_aimed_spread() {
+        let spec = Weapon::Shotgun.spec();
+        assert_eq!(aimed_spread(Weapon::Shotgun, 0.0), spec.spread);
+        assert!((aimed_spread(Weapon::Shotgun, 1.0) - spec.spread * spec.ads_spread).abs() < 1e-6);
+        assert_eq!(aimed_spread(Weapon::Railgun, 1.0), 0.0);
     }
 }

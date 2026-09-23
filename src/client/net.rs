@@ -317,6 +317,7 @@ impl Net {
                 pitch: me.pitch,
                 stance: me.stance,
                 lift: me.lift,
+                aim: me.aiming,
             });
         }
         if self.last_ping.elapsed() >= PING_EVERY {

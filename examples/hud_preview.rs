@@ -6,7 +6,8 @@
 //!
 //! Keys: 1 play, 2 low health + reload, 3 dead, 4 scoreboard, 5 match over,
 //! 6 warmup, 7 chat, 8 medals + team chat + net graph, 9 legendary medal,
-//! jump and prone. W next weapon, S stall, P spawn protection, F stats,
+//! jump and prone, 0 aiming down the sights (the crosshair fades), - the rail
+//! gun's scope (breath held, then winded). W next weapon, S stall, P spawn protection, F stats,
 //! N net graph, A play the next sound, M music on/off, hold H for this list.
 //!
 //! `--shots DIR` walks every situation on a fixed clock, saves a PNG of each
@@ -189,6 +190,12 @@ impl Sim {
         s.me.stance = Stance::Stand;
         s.me.lift = 0.0;
         s.me.grenades = 2;
+        s.me.aim = 0.0;
+        s.me.aiming = false;
+        s.me.breath = 1.0;
+        s.me.holding_breath = false;
+        s.me.winded = 0.0;
+        s.me.since_fire = 10.0;
         s.packet_loss = 0.0;
         self.net_graph = false;
         let mut me = s.scoreboard[0].clone();
@@ -232,6 +239,14 @@ impl Sim {
                 self.state.me.stance = Stance::Crouch;
                 self.state.packet_loss = 3.4;
                 self.net_graph = true;
+            }
+            11 => {
+                let snap = self.my_snap();
+                snap.weapon = Weapon::Railgun;
+                snap.mag = 4;
+                snap.reserve = 10;
+                self.state.me.weapon = Weapon::Railgun;
+                self.weapon = Weapon::Railgun;
             }
             9 => {
                 self.state.me.grenades = 0;
@@ -347,6 +362,7 @@ impl Sim {
                                 origin,
                                 yaw: s.me.yaw,
                                 pitch: 0.0,
+                                aimed: false,
                             },
                             mine: true,
                         });
@@ -467,6 +483,54 @@ impl Sim {
                 }
                 self.stalled = t > 2.6;
                 self.state.stalled = self.stalled;
+            }
+            10 => {
+                // The sights coming up slowly (a second and a bit, so the
+                // fade can be caught halfway), with hits landing: the
+                // crosshair goes, the hit markers stay.
+                let s = &mut self.state;
+                s.me.aim = ((t - 0.3) / 1.2).clamp(0.0, 1.0);
+                s.me.aiming = t > 0.3;
+                s.me.yaw = 0.2;
+                if new_second && tick >= 1 {
+                    fx.push(FxEvent::HitConfirmed {
+                        victim: 3,
+                        damage: 14 + tick * 3,
+                        headshot: tick % 2 == 0,
+                    });
+                    s.me.since_fire = 0.0;
+                    s.me.recoil = 1.0;
+                }
+            }
+            11 => {
+                // Scoped: in over half a second, breath held from 1.2 s
+                // until it runs out at 2.8, then winded and coming back. A
+                // shot at 1.9 has the charge arc filling again. The view
+                // drifts a little, so the lens trails the reticle.
+                let shoot = self.at(1.9, dt);
+                let s = &mut self.state;
+                s.me.aim = ((t - 0.2) / 0.6).clamp(0.0, 1.0);
+                s.me.aiming = t > 0.2;
+                s.me.yaw = 0.2 + (t * 0.9).sin() * 0.08;
+                s.me.pitch = (t * 1.3).sin() * 0.03;
+                s.me.holding_breath = (1.2..2.8).contains(&t);
+                s.me.breath = if t < 1.2 {
+                    1.0
+                } else if t < 2.8 {
+                    1.0 - (t - 1.2) / 1.6
+                } else {
+                    ((t - 3.3) / 3.0).clamp(0.0, 1.0)
+                };
+                s.me.winded = if t >= 2.8 { (4.3 - t).max(0.0) } else { 0.0 };
+                if shoot {
+                    s.me.since_fire = 0.0;
+                    s.me.recoil = 1.0;
+                    fx.push(FxEvent::HitConfirmed {
+                        victim: 4,
+                        damage: 100,
+                        headshot: true,
+                    });
+                }
             }
             6 => {
                 let cycle = t % 11.0;
@@ -652,6 +716,11 @@ async fn main() {
         ("hud-medals-netgraph", 8, true, false, 4.45),
         ("hud-medal-godlike", 9, false, false, 0.95),
         ("hud-prone-netgraph-stalled", 9, false, false, 3.4),
+        ("hud-ads-crosshair-fading", 10, false, false, 0.75),
+        ("hud-ads-aimed-hits", 10, false, false, 2.05),
+        ("hud-scope-coming-in", 11, false, false, 0.73),
+        ("hud-scope-breath-held", 11, false, false, 2.3),
+        ("hud-scope-winded", 11, false, false, 3.2),
     ];
     let tag = arg_value("--tag").unwrap_or_default();
     let only: Vec<String> = arg_value("--only")
@@ -687,6 +756,8 @@ async fn main() {
                 (KeyCode::Key7, 7),
                 (KeyCode::Key8, 8),
                 (KeyCode::Key9, 9),
+                (KeyCode::Key0, 10),
+                (KeyCode::Minus, 11),
             ] {
                 if is_key_pressed(key) {
                     sim = Sim::new(tdm, scene);
@@ -755,7 +826,7 @@ async fn main() {
         draw_times.push(started.elapsed().as_secs_f32() * 1000.0);
 
         if !fixed && is_key_down(KeyCode::H) {
-            let help = "1 play  2 low+reload  3 dead  4 scores  5 over  6 warmup  7 chat  8 medals  9 godlike | T tdm  W weapon  S stall  P protect  F stats  N net  A sound  M music";
+            let help = "1 play  2 low+reload  3 dead  4 scores  5 over  6 warmup  7 chat  8 medals  9 godlike  0 ads  - scope | T tdm  W weapon  S stall  P protect  F stats  N net  A sound  M music";
             draw_rectangle(0.0, screen_height() - 30.0, screen_width(), 30.0, Color::new(0.0, 0.0, 0.0, 0.8));
             draw_text(help, 10.0, screen_height() - 10.0, 18.0, WHITE);
         }

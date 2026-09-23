@@ -52,6 +52,15 @@ pub struct WeaponSpec {
     pub splash_damage: i32,
     /// How much of its own splash the shooter takes.
     pub self_damage: f32,
+    /// Aiming down the sights: how much the view zooms (field of view is
+    /// divided by this), how long it takes to bring the sights up, what
+    /// share of the hip-fire spread is left once aimed, and what share of
+    /// the walking speed. A scoped weapon shows a scope instead of its sights.
+    pub ads_zoom: f32,
+    pub ads_time: f32,
+    pub ads_spread: f32,
+    pub ads_move: f32,
+    pub scoped: bool,
 }
 
 impl Weapon {
@@ -127,6 +136,11 @@ const PISTOL: WeaponSpec = WeaponSpec {
     splash_radius: 0.0,
     splash_damage: 0,
     self_damage: 0.0,
+    ads_zoom: 1.3,
+    ads_time: 0.15,
+    ads_spread: 0.4,
+    ads_move: 0.8,
+    scoped: false,
 };
 
 const SMG: WeaponSpec = WeaponSpec {
@@ -147,6 +161,11 @@ const SMG: WeaponSpec = WeaponSpec {
     splash_radius: 0.0,
     splash_damage: 0,
     self_damage: 0.0,
+    ads_zoom: 1.35,
+    ads_time: 0.18,
+    ads_spread: 0.35,
+    ads_move: 0.75,
+    scoped: false,
 };
 
 const SHOTGUN: WeaponSpec = WeaponSpec {
@@ -167,6 +186,11 @@ const SHOTGUN: WeaponSpec = WeaponSpec {
     splash_radius: 0.0,
     splash_damage: 0,
     self_damage: 0.0,
+    ads_zoom: 1.2,
+    ads_time: 0.2,
+    ads_spread: 0.7,
+    ads_move: 0.75,
+    scoped: false,
 };
 
 const RAILGUN: WeaponSpec = WeaponSpec {
@@ -187,6 +211,11 @@ const RAILGUN: WeaponSpec = WeaponSpec {
     splash_radius: 0.0,
     splash_damage: 0,
     self_damage: 0.0,
+    ads_zoom: 3.0,
+    ads_time: 0.3,
+    ads_spread: 1.0,
+    ads_move: 0.55,
+    scoped: true,
 };
 
 const ROCKET: WeaponSpec = WeaponSpec {
@@ -207,6 +236,11 @@ const ROCKET: WeaponSpec = WeaponSpec {
     splash_radius: 1.9,
     splash_damage: 75,
     self_damage: 0.5,
+    ads_zoom: 1.25,
+    ads_time: 0.25,
+    ads_spread: 1.0,
+    ads_move: 0.7,
+    scoped: false,
 };
 
 /// Unit vector for a yaw/pitch aim. Yaw turns in the ground plane with the
@@ -219,12 +253,14 @@ pub fn aim_dir(yaw: f32, pitch: f32) -> Vec3 {
 
 /// The direction of every pellet in one shot.
 ///
-/// Deterministic in `seed`: the server resolves damage with it and each
+/// Deterministic in `seed` and `aimed` (fired with the sights fully up,
+/// which tightens the cone): the server resolves damage with it and each
 /// client draws the same pattern of tracers from it.
-pub fn pellet_directions(weapon: Weapon, yaw: f32, pitch: f32, seed: u64) -> Vec<Vec3> {
+pub fn pellet_directions(weapon: Weapon, yaw: f32, pitch: f32, seed: u64, aimed: bool) -> Vec<Vec3> {
     let spec = weapon.spec();
     let dir = aim_dir(yaw, pitch);
-    if spec.spread <= 0.0 {
+    let spread = spec.spread * if aimed { spec.ads_spread } else { 1.0 };
+    if spread <= 0.0 {
         return vec![dir; spec.pellets as usize];
     }
 
@@ -239,7 +275,7 @@ pub fn pellet_directions(weapon: Weapon, yaw: f32, pitch: f32, seed: u64) -> Vec
         .map(|_| {
             // sqrt spreads pellets evenly over the disc instead of bunching
             // them in the middle.
-            let radius = spec.spread * rng.next_f32().sqrt();
+            let radius = spread * rng.next_f32().sqrt();
             let around = rng.range(0.0, std::f32::consts::TAU);
             let offset = radius.tan();
             (dir + right * offset * around.cos() + up * offset * around.sin()).normalize()
@@ -283,11 +319,11 @@ mod tests {
 
     #[test]
     fn the_same_seed_gives_the_same_pellets() {
-        let a = pellet_directions(Weapon::Shotgun, 0.3, 0.1, 99);
-        let b = pellet_directions(Weapon::Shotgun, 0.3, 0.1, 99);
+        let a = pellet_directions(Weapon::Shotgun, 0.3, 0.1, 99, false);
+        let b = pellet_directions(Weapon::Shotgun, 0.3, 0.1, 99, false);
         assert_eq!(a, b);
         assert_eq!(a.len(), 10);
-        let c = pellet_directions(Weapon::Shotgun, 0.3, 0.1, 100);
+        let c = pellet_directions(Weapon::Shotgun, 0.3, 0.1, 100, false);
         assert_ne!(a, c);
     }
 
@@ -296,7 +332,7 @@ mod tests {
         let aim = aim_dir(1.0, -0.2);
         let spread = Weapon::Shotgun.spec().spread;
         for seed in 0..50 {
-            for pellet in pellet_directions(Weapon::Shotgun, 1.0, -0.2, seed) {
+            for pellet in pellet_directions(Weapon::Shotgun, 1.0, -0.2, seed, false) {
                 let angle = aim.dot(pellet).clamp(-1.0, 1.0).acos();
                 assert!(angle <= spread + 1e-4, "pellet {angle} outside {spread}");
                 assert!((pellet.length() - 1.0).abs() < 1e-5);
@@ -306,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_zero_spread_weapon_shoots_straight() {
-        let dirs = pellet_directions(Weapon::Railgun, 0.7, 0.2, 5);
+        let dirs = pellet_directions(Weapon::Railgun, 0.7, 0.2, 5, false);
         assert_eq!(dirs.len(), 1);
         assert!((dirs[0] - aim_dir(0.7, 0.2)).length() < 1e-6);
     }
@@ -315,7 +351,7 @@ mod tests {
     fn pellets_do_not_bunch_on_a_vertical_shot() {
         // Straight up, the aim is parallel to Y and the cross product used to
         // build the frame collapses; the fallback axis must still work.
-        let dirs = pellet_directions(Weapon::Smg, 0.0, std::f32::consts::FRAC_PI_2, 3);
+        let dirs = pellet_directions(Weapon::Smg, 0.0, std::f32::consts::FRAC_PI_2, 3, false);
         assert!(dirs.iter().all(|d| d.is_finite()));
     }
 
@@ -335,6 +371,24 @@ mod tests {
             assert_eq!(weapon.is_projectile(), weapon == Weapon::Rocket);
             assert_eq!(weapon.spec().infinite_reserve, weapon == Weapon::Pistol);
             assert!(weapon.spec().interval > 0.0 && weapon.spec().magazine > 0);
+        }
+    }
+
+    #[test]
+    fn aimed_shots_land_in_a_tighter_cone() {
+        let widest = |aimed: bool| {
+            pellet_directions(Weapon::Shotgun, 0.0, 0.0, 99, aimed)
+                .iter()
+                .map(|d| d.angle_between(aim_dir(0.0, 0.0)))
+                .fold(0.0f32, f32::max)
+        };
+        let spec = Weapon::Shotgun.spec();
+        assert!(widest(true) <= spec.spread * spec.ads_spread + 1e-4);
+        assert!(widest(true) < widest(false));
+        // Every weapon zooms and takes a moment to aim.
+        for weapon in ALL_WEAPONS {
+            let spec = weapon.spec();
+            assert!(spec.ads_zoom > 1.0 && spec.ads_time > 0.0 && spec.ads_move <= 1.0, "{weapon:?}");
         }
     }
 }

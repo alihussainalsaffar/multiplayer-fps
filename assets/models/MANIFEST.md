@@ -1,8 +1,9 @@
 # Model manifest
 
 Every file here is Wavefront OBJ + MTL (+ PNG where the MTL has a `map_Kd`).
-All are Kenney CC0 — see `CREDITS.md` for the pack, URL and original name of
-each file.
+All are CC0: Kenney's packs, except the weapon optics in `optics/` (Pichuliru's
+"CC0 Flat Gun Attachments", with their own `optics/MANIFEST.md`). See
+`CREDITS.md` for the pack, URL and original name of each file.
 
 **Conventions (measured, true for every file below):**
 

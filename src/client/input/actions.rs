@@ -18,6 +18,8 @@ pub enum Action {
     Crouch,
     Prone,
     Fire,
+    AimDownSights,
+    HoldBreath,
     Reload,
     ThrowGrenade,
     Weapon1,
@@ -39,7 +41,7 @@ pub enum Action {
     ToggleStats,
 }
 
-pub const ACTION_COUNT: usize = 29;
+pub const ACTION_COUNT: usize = 31;
 
 /// In menu order. `Action as usize` indexes this table.
 pub const ALL_ACTIONS: [Action; ACTION_COUNT] = [
@@ -53,6 +55,8 @@ pub const ALL_ACTIONS: [Action; ACTION_COUNT] = [
     Action::Crouch,
     Action::Prone,
     Action::Fire,
+    Action::AimDownSights,
+    Action::HoldBreath,
     Action::Reload,
     Action::ThrowGrenade,
     Action::Weapon1,
@@ -122,6 +126,8 @@ impl Action {
             Action::Crouch => "crouch",
             Action::Prone => "prone",
             Action::Fire => "fire",
+            Action::AimDownSights => "aim",
+            Action::HoldBreath => "hold_breath",
             Action::Reload => "reload",
             Action::ThrowGrenade => "grenade",
             Action::Weapon1 => "weapon_1",
@@ -161,6 +167,8 @@ impl Action {
             Action::Crouch => "Crouch",
             Action::Prone => "Go prone",
             Action::Fire => "Fire",
+            Action::AimDownSights => "Aim down sights",
+            Action::HoldBreath => "Hold breath (scoped)",
             Action::Reload => "Reload",
             Action::ThrowGrenade => "Throw grenade",
             Action::Weapon1 => "Pistol",
@@ -189,7 +197,7 @@ impl Action {
             MoveForward | MoveBack | StrafeLeft | StrafeRight | TurnLeft | TurnRight | Jump | Crouch | Prone => {
                 Group::Movement
             }
-            Fire | Reload | ThrowGrenade => Group::Combat,
+            Fire | AimDownSights | HoldBreath | Reload | ThrowGrenade => Group::Combat,
             Weapon1 | Weapon2 | Weapon3 | Weapon4 | Weapon5 | NextWeapon | PrevWeapon | LastWeapon => Group::Weapons,
             Chat | QuickChat1 | QuickChat2 | QuickChat3 | QuickChat4 => Group::Communication,
             Scoreboard | Pause | ToggleVectorLook | ToggleStats => Group::Interface,

@@ -85,6 +85,7 @@ impl World {
         // From the real eye: a crouching or jumping shooter shoots from lower
         // or higher up.
         let eye = player.eye();
+        let aimed = player.aimed(now);
 
         let seed = self.rng.next_u64();
         self.outbox
@@ -95,6 +96,7 @@ impl World {
                 origin: (eye.x, eye.y, eye.z),
                 yaw,
                 pitch,
+                aimed,
             })));
 
         if weapon.is_projectile() {
@@ -102,7 +104,7 @@ impl World {
         } else {
             // Never further back than MAX_REWIND, never in the future.
             let view = view.map(|at| at.clamp(now - MAX_REWIND, now));
-            self.hitscan(id, weapon, eye, (yaw, pitch), seed, view, now);
+            self.hitscan(id, weapon, eye, (yaw, pitch), (seed, aimed), view, now);
         }
         true
     }
@@ -127,7 +129,7 @@ impl World {
         weapon: Weapon,
         eye: Vec3,
         (yaw, pitch): (f32, f32),
-        seed: u64,
+        (seed, aimed): (u64, bool),
         view: Option<f64>,
         now: f64,
     ) {
@@ -138,7 +140,7 @@ impl World {
         }
         // (victim, damage summed over pellets, any pellet in the head)
         let mut struck: Vec<(u32, i32, bool)> = Vec::new();
-        for dir in pellet_directions(weapon, yaw, pitch, seed) {
+        for dir in pellet_directions(weapon, yaw, pitch, seed, aimed) {
             let shot = trace::trace(
                 &self.map.maze,
                 eye,

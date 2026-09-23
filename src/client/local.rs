@@ -29,6 +29,18 @@ const STRIDE: f32 = 0.62;
 const SWITCH_TIMEOUT: f32 = 0.6;
 /// How fast the eye glides to a new stance's height, per second.
 const STANCE_EASE: f32 = 12.0;
+/// How far a scope sways at its worst, radians (at 3x zoom this is a few
+/// body widths at range: enough to need steadying, not enough to frustrate).
+const SCOPE_SWAY: f32 = 0.012;
+/// Holding breath lasts this long from full, and refills in this long.
+const BREATH_HOLD_SECONDS: f32 = 4.0;
+const BREATH_RECOVER_SECONDS: f32 = 3.0;
+/// Breath needed to start holding it again.
+const BREATH_TO_START: f32 = 0.25;
+/// Shaky this long after running out of breath.
+const WINDED_SECONDS: f32 = 1.5;
+/// Seconds after a throw before the sights can come up again.
+const THROW_BUSY: f32 = 0.35;
 /// A chat line starting with this goes to the team only.
 pub const TEAM_CHAT_PREFIX: &str = "/t ";
 
@@ -47,6 +59,10 @@ pub struct LocalControl {
     /// agree; the lower of it and the server's is shown.
     predicted_grenades: Option<u8>,
     last_throw_at: f32,
+    /// Scope sway: its own clock (slowed while holding breath) and the
+    /// offset already applied to the aim, so each frame adds only the change.
+    sway_clock: f32,
+    sway_offset: (f32, f32),
 }
 
 impl Default for LocalControl {
@@ -70,6 +86,8 @@ impl LocalControl {
             was_alive: false,
             predicted_grenades: None,
             last_throw_at: f32::NEG_INFINITY,
+            sway_clock: 0.0,
+            sway_offset: (0.0, 0.0),
         }
     }
 
@@ -85,6 +103,11 @@ impl LocalControl {
         state.me.lift = 0.0;
         state.me.vertical_speed = 0.0;
         self.predicted_grenades = None;
+        self.sway_offset = (0.0, 0.0);
+        state.me.aim = 0.0;
+        state.me.sway = 0.0;
+        state.me.breath = 1.0;
+        state.me.winded = 0.0;
         self.predicted_mag = None;
         self.pending_switch = None;
         self.reload_started = None;
@@ -122,6 +145,8 @@ impl LocalControl {
         }
 
         self.body(state, intent, dt, fx);
+        self.aim(state, intent, dt, now);
+        self.sway(state, intent, dt);
         self.walk(state, intent, dt, fx);
         self.throw(state, intent, net, now);
         self.weapon_actions(state, intent, net, fx, now);
@@ -214,6 +239,73 @@ impl LocalControl {
         me.eye_height += (target - me.eye_height) * (dt * STANCE_EASE).min(1.0);
     }
 
+    /// Aiming down the sights: held (or toggled) aim brings the sights up
+    /// over the weapon's aim-in time; reloading, raising a weapon or
+    /// throwing drops them.
+    fn aim(&mut self, state: &mut ClientState, intent: &Intent, dt: f32, now: f32) {
+        let raised = self.raise_started.is_none_or(|at| now - at >= RAISE_TIME);
+        let busy = self.reload_started.is_some() || !raised || state.me.since_throw < THROW_BUSY;
+        state.me.aiming = intent.aim && !busy;
+        let step = dt / state.me.weapon.spec().ads_time.max(0.05);
+        state.me.aim = if state.me.aiming {
+            (state.me.aim + step).min(1.0)
+        } else {
+            // Dropping the sights is a little quicker than raising them.
+            (state.me.aim - step * 1.5).max(0.0)
+        };
+    }
+
+    /// A scope sways with the body: a slow figure-eight, calmer crouched and
+    /// prone, worse on the move. Holding breath steadies it for a few
+    /// seconds; running out leaves it shaky for a moment. The sway really
+    /// moves the aim, so what the scope shows is where the shot goes.
+    fn sway(&mut self, state: &mut ClientState, intent: &Intent, dt: f32) {
+        let me = &mut state.me;
+        let scoped = me.weapon.spec().scoped;
+        let focus = if scoped { me.aim } else { 0.0 };
+
+        // Breath: held only while scoped and aimed, and not while winded.
+        me.winded = (me.winded - dt).max(0.0);
+        let can_hold = focus > 0.9 && me.winded <= 0.0 && me.breath > 0.0;
+        me.holding_breath = intent.hold_breath && can_hold && (me.holding_breath || me.breath > BREATH_TO_START);
+        if me.holding_breath {
+            me.breath -= dt / BREATH_HOLD_SECONDS;
+            if me.breath <= 0.0 {
+                me.breath = 0.0;
+                me.holding_breath = false;
+                me.winded = WINDED_SECONDS;
+            }
+        } else {
+            me.breath = (me.breath + dt / BREATH_RECOVER_SECONDS).min(1.0);
+        }
+
+        // How hard it sways now.
+        let posture = match me.stance {
+            Stance::Stand => 1.0,
+            Stance::Crouch => 0.6,
+            Stance::Prone => 0.3,
+        };
+        let moving = 1.0 + me.speed * 1.2;
+        let steadiness = if me.holding_breath {
+            0.08
+        } else if me.winded > 0.0 {
+            2.2
+        } else {
+            1.0
+        };
+        let target = focus * posture * moving * steadiness;
+        me.sway += (target - me.sway) * (dt * 6.0).min(1.0);
+
+        // A figure-eight, slower while holding breath.
+        self.sway_clock += dt * if me.holding_breath { 0.35 } else { 1.0 };
+        let t = self.sway_clock;
+        let amplitude = SCOPE_SWAY * me.sway;
+        let offset = (amplitude * (t * 1.1).sin(), amplitude * 0.55 * (t * 2.2 + 0.6).sin());
+        me.yaw += offset.0 - self.sway_offset.0;
+        me.pitch = (me.pitch + offset.1 - self.sway_offset.1).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        self.sway_offset = offset;
+    }
+
     fn throw(&mut self, state: &mut ClientState, intent: &Intent, net: &Net, now: f32) {
         if !intent.throw_grenade || state.me.grenades == 0 || now - self.last_throw_at < THROW_INTERVAL {
             return;
@@ -230,7 +322,9 @@ impl LocalControl {
 
     fn walk(&mut self, state: &mut ClientState, intent: &Intent, dt: f32, fx: &mut Vec<FxEvent>) {
         let before = (state.me.x, state.me.y);
-        let pace = state.me.stance.speed();
+        // Aiming slows the walk, by the weapon's own amount.
+        let ads = 1.0 + (state.me.weapon.spec().ads_move - 1.0) * state.me.aim;
+        let pace = state.me.stance.speed() * ads;
         let (x, y) = walk(
             &state.map.maze,
             before,
@@ -342,6 +436,7 @@ impl LocalControl {
                 weapon: current,
                 seed: self.rng.next_u64(),
                 origin: (eye.x, eye.y, eye.z),
+                aimed: state.me.aimed(),
                 yaw: state.me.yaw,
                 pitch: state.me.pitch,
             },
@@ -662,5 +757,138 @@ mod tests {
         assert!(!crowds(&state, (3.0, 5.0), (4.0, 5.0)));
         // Already overlapping (a shared spawn): moving apart is fine.
         assert!(!crowds(&state, (4.8, 5.0), (4.7, 5.0)));
+    }
+
+    #[test]
+    fn the_sights_come_up_over_the_weapons_aim_in_time_and_drop_on_reload() {
+        let (mut local, mut state, net) = setup(Weapon::Smg, 30);
+        let aim = Intent {
+            aim: true,
+            ..Default::default()
+        };
+        let ads_time = Weapon::Smg.spec().ads_time;
+        let frames = (ads_time / 0.016) as usize;
+        run(&mut local, &mut state, &net, &aim, frames / 2);
+        assert!(state.me.aiming);
+        assert!(state.me.aim > 0.3 && state.me.aim < 0.8, "halfway: {}", state.me.aim);
+        assert!(!state.me.aimed());
+        run(&mut local, &mut state, &net, &aim, frames);
+        assert!(state.me.aimed());
+        assert!((state.me.zoom() - Weapon::Smg.spec().ads_zoom).abs() < 1e-4);
+
+        // Reloading drops the sights.
+        state.my_snap.as_mut().unwrap().mag = 5;
+        let reload = Intent {
+            aim: true,
+            reload: true,
+            ..Default::default()
+        };
+        run(&mut local, &mut state, &net, &reload, 1);
+        // Checked while the reload runs (with no server to confirm it, the
+        // client gives up on it after a moment and the sights may come back).
+        run(&mut local, &mut state, &net, &aim, 8);
+        assert!(!state.me.aiming);
+        assert!(state.me.aim < 0.5, "sights still up: {}", state.me.aim);
+    }
+
+    #[test]
+    fn aiming_slows_the_walk_by_the_weapons_amount() {
+        let (mut local, mut state, net) = setup(Weapon::Railgun, 4);
+        let (x, y) = (state.me.x, state.me.y);
+        let walk = |local: &mut LocalControl, state: &mut ClientState, aim: bool| {
+            // Settle the sights first, then measure a short walk.
+            let settle = Intent { aim, ..Default::default() };
+            run(local, state, &net, &settle, 40);
+            state.me.x = x;
+            state.me.y = y;
+            let intent = Intent {
+                forward: 1.0,
+                aim,
+                ..Default::default()
+            };
+            run(local, state, &net, &intent, 5);
+            (state.me.x - x).hypot(state.me.y - y)
+        };
+        let aimed = walk(&mut local, &mut state, true);
+        let hip = walk(&mut local, &mut state, false);
+        let expected = Weapon::Railgun.spec().ads_move;
+        assert!((aimed / hip - expected).abs() < 0.05, "{aimed} vs {hip}");
+    }
+
+    #[test]
+    fn looking_while_aimed_is_matched_to_the_zoom() {
+        let (_, mut state, _) = setup(Weapon::Railgun, 4);
+        state.me.weapon = Weapon::Railgun;
+        assert_eq!(state.me.look_scale(1.0), 1.0, "hip fire is untouched");
+        state.me.aim = 1.0;
+        let zoom = Weapon::Railgun.spec().ads_zoom;
+        assert!((state.me.look_scale(1.0) - 1.0 / zoom).abs() < 1e-5);
+        assert!((state.me.look_scale(0.5) - 0.5 / zoom).abs() < 1e-5);
+        // The narrowed field of view magnifies by exactly the zoom.
+        let hip = 1.0f32;
+        let ratio = (hip * 0.5).tan() / (state.me.zoomed_fov(hip) * 0.5).tan();
+        assert!((ratio - zoom).abs() < 1e-4);
+    }
+
+    /// Aim a scoped railgun and watch the view drift over `frames`.
+    fn scope_drift(hold_breath: bool, stance: Stance, frames: usize) -> f32 {
+        let (mut local, mut state, net) = setup(Weapon::Railgun, 4);
+        state.me.weapon = Weapon::Railgun;
+        let settle = Intent {
+            aim: true,
+            crouch: stance == Stance::Crouch,
+            prone: stance == Stance::Prone,
+            ..Default::default()
+        };
+        run(&mut local, &mut state, &net, &settle, 60);
+        let hold = Intent {
+            hold_breath,
+            ..settle
+        };
+        // Let the scope settle into the new state, then measure relative to
+        // where it was, the short way round (yaw wraps at 2 pi).
+        run(&mut local, &mut state, &net, &hold, 30);
+        let start = state.me.yaw;
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        for _ in 0..frames {
+            run(&mut local, &mut state, &net, &hold, 1);
+            let pi = std::f32::consts::PI;
+            let d = (state.me.yaw - start + pi).rem_euclid(2.0 * pi) - pi;
+            low = low.min(d);
+            high = high.max(d);
+        }
+        high - low
+    }
+
+    #[test]
+    fn a_scope_sways_less_crouched_and_prone_and_almost_not_holding_breath() {
+        let standing = scope_drift(false, Stance::Stand, 120);
+        assert!(standing > 0.005, "a scope should drift: {standing}");
+        assert!(scope_drift(false, Stance::Crouch, 120) < standing);
+        assert!(scope_drift(false, Stance::Prone, 120) < scope_drift(false, Stance::Crouch, 120));
+        assert!(scope_drift(true, Stance::Stand, 120) < standing * 0.3);
+    }
+
+    #[test]
+    fn breath_runs_out_leaves_you_winded_and_comes_back() {
+        let (mut local, mut state, net) = setup(Weapon::Railgun, 4);
+        state.me.weapon = Weapon::Railgun;
+        let aim = Intent { aim: true, ..Default::default() };
+        run(&mut local, &mut state, &net, &aim, 60);
+        let hold = Intent { hold_breath: true, ..aim.clone() };
+        run(&mut local, &mut state, &net, &hold, 10);
+        assert!(state.me.holding_breath);
+        // Past the 4 s limit: out of breath, shaky, can't hold again at once.
+        run(&mut local, &mut state, &net, &hold, 260);
+        assert!(!state.me.holding_breath);
+        assert!(state.me.winded > 0.0 || state.me.breath < 0.3);
+        run(&mut local, &mut state, &net, &aim, 250);
+        assert!(state.me.breath > 0.9, "breath back: {}", state.me.breath);
+        // No scope, no breath holding.
+        let (mut local, mut state, net) = setup(Weapon::Smg, 30);
+        state.me.weapon = Weapon::Smg;
+        run(&mut local, &mut state, &net, &Intent { aim: true, hold_breath: true, ..Default::default() }, 60);
+        assert!(!state.me.holding_breath);
+        assert_eq!(state.me.sway, 0.0);
     }
 }

@@ -155,9 +155,17 @@ impl World {
                     pitch,
                     stance,
                     lift,
+                    aim,
                 },
                 Some(id),
-            ) => self.moved(id, seq, (x, y), (yaw, pitch), (stance, lift), now),
+            ) => {
+                if let Some(player) = self.players.get_mut(&id) {
+                    if player.alive {
+                        player.set_aim(aim, now);
+                    }
+                }
+                self.moved(id, seq, (x, y), (yaw, pitch), (stance, lift), now)
+            }
             (ClientMessage::Throw { yaw, pitch }, Some(id)) => {
                 self.throw(id, yaw, pitch, now);
             }

@@ -236,3 +236,68 @@ Done with ffmpeg:
    about -12.5 LUFS, with at most 5 dB of peak limiting. Then
    `alimiter` with a -2 dBFS ceiling (attack 3 ms, release 60 ms).
 4. Write 16-bit PCM WAV, mono, 44100 Hz.
+
+
+---
+
+## 6. ADS sounds: `assets/sounds/ads/*.wav`
+
+Sounds for aim-down-sights: raising and lowering the gun, the scope click,
+and breath-hold for the sniper scope. Every file is **CC0 1.0** and is a real
+recording: no synthesis and no text-to-speech.
+
+### Sources
+
+| Source | Author | Download | Licence confirmed at |
+|---|---|---|---|
+| Kenney RPG Audio | Kenney Vleugels (www.kenney.nl) | https://kenney.nl/media/pages/assets/rpg-audio/8e99002d76-1677590336/kenney_rpg-audio.zip | `License.txt` in the zip: "License (Creative Commons Zero, CC0)" |
+| Kenney UI Audio | Kenney Vleugels (www.kenney.nl) | https://kenney.nl/media/pages/assets/ui-audio/490d233f68-1677590494/kenney_ui-audio.zip | `License.txt` in the zip: "License (Creative Commons Zero, CC0)" |
+| freesound #401333 "Man gasp of breath" | ckvoiceover | https://cdn.freesound.org/previews/401/401333_6652552-hq.mp3 | https://freesound.org/people/ckvoiceover/sounds/401333/ (licence: Creative Commons 0) |
+| freesound #389998 "male long sigh- close" | morganveilleux | https://cdn.freesound.org/previews/389/389998_6987210-hq.mp3 | https://freesound.org/people/morganveilleux/sounds/389998/ (licence: Creative Commons 0) |
+| freesound #389996 "man holds breath- gasp" | morganveilleux | https://cdn.freesound.org/previews/389/389996_6987210-hq.mp3 | https://freesound.org/people/morganveilleux/sounds/389996/ (licence: Creative Commons 0) |
+
+Each freesound page links only to
+https://creativecommons.org/publicdomain/zero/1.0/ as its licence. We used
+freesound's high-quality preview (128 kbps MP3) because downloading the
+original file needs a freesound account. The CC0 dedication covers the sound
+in any form.
+
+Note: ckvoiceover's other "Breathing" recording (#401336) is CC-BY 4.0, not
+CC0. We did not use it.
+
+### File to source mapping
+
+Times are in seconds, on the source file's timeline (for the freesound
+files, on the preview's timeline).
+
+| File | Source file | Segment used | Fade in / out | Duration | Peak | RMS |
+|---|---|---|---|---|---|---|
+| `aim_in.wav` | Kenney RPG Audio `Audio/beltHandle1.ogg`: cloth rustle with a belt-buckle clink and ring | 0.012–0.265 | 3 ms / 30 ms | 0.253 s | -10.0 dBFS | -34.0 dBFS |
+| `aim_out.wav` | Kenney RPG Audio `Audio/clothBelt.ogg`: the last rustle and the buckle clink | 0.460–0.723 | 10 ms / 40 ms | 0.263 s | -10.0 dBFS | -34.5 dBFS |
+| `scope_in.wav` | Kenney UI Audio `Audio/switch34.ogg`: a mechanical switch, two clicks | 0.012–0.461 | 3 ms / 30 ms | 0.449 s | -4.0 dBFS | -31.8 dBFS |
+| `breath_hold.wav` | freesound #401333 "Man gasp of breath" (ckvoiceover): a sharp inhale | 0.235–0.879 | 10 ms / 80 ms | 0.644 s | -3.0 dBFS | -18.4 dBFS |
+| `breath_release.wav` | freesound #389998 "male long sigh- close" (morganveilleux): the first 1.2 s of the sigh-exhale | 0.300–1.500 | 15 ms / 350 ms | 1.200 s | -4.0 dBFS | -21.5 dBFS |
+| `breath_gasp.wav` | freesound #389996 "man holds breath- gasp" (morganveilleux): the gasp for air after holding the breath | 1.060–1.900 | 30 ms / 150 ms | 0.840 s | -3.0 dBFS | -16.9 dBFS |
+
+`breath_release` and `breath_gasp` are the same speaker, recorded in the same
+session. `breath_hold` is a different speaker.
+
+### Processing (every file)
+
+Done in Python (soundfile, numpy, scipy). The MP3 previews were first decoded
+with ffmpeg (`-ac 1 -ar 44100`).
+
+1. Decode and downmix to mono (the average of L and R). Resample to 44100 Hz
+   with a polyphase resampler; the Kenney OGGs are 48 kHz.
+2. Cut the segment shown above.
+3. For the three breath files only, remove microphone rumble with a 90 Hz
+   high-pass filter (2nd-order Butterworth, zero-phase).
+4. Trim leading audio below -45 dB and trailing audio below -55 dB, both
+   relative to the segment's peak, using a 5 ms RMS envelope. Keep 3 ms before
+   the onset.
+5. Apply squared fades of the lengths shown above.
+6. Peak-normalise to the level shown. Aim-in and aim-out sit at **-10 dBFS**
+   so they stay subtle, because they play every time the player aims. The
+   scope click and breath sounds sit at -3 to -4 dBFS.
+7. Write 16-bit PCM WAV, mono, 44100 Hz. Each file has only the `fmt ` and
+   `data` chunks.

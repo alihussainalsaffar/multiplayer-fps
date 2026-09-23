@@ -172,6 +172,51 @@ and material names are untouched):
   `cube.obj` ← `crate-color.obj`; texture `colormap.png` →
   `prototype-colormap.png`.
 
+## Optics — `optics/`
+
+Weapon sights for aim-down-sights. Unlike every other model here, these are
+**not by Kenney**. They are still CC0.
+
+- **Pack:** "CC0 Flat Gun Attachments" by **Pichuliru** (18 attachments).
+- **Pack page:** https://pichuliru.itch.io/cc0-flat-guns-attachments
+- **Downloaded from:** poly.pizza, which hosts each model of the pack
+  separately as a GLB (links in the table).
+- **Licence:** **CC0 1.0 Universal**
+  (http://creativecommons.org/publicdomain/zero/1.0/). We confirmed it in two
+  places:
+  - on each model's poly.pizza page, whose licence field reads "CC0 1.0"
+    ("Public Domain (CC0)");
+  - on the itch.io pack page: "Licensed under CC0, attribution isn't required
+    but greatly appreciated."
+
+| Shipped as | Original model | Source page | Downloaded from |
+|---|---|---|---|
+| `optics/red-dot.obj` / `.mtl` | "Reflex Sight" | https://poly.pizza/m/MiM3JXxODE | https://static.poly.pizza/e526ed5b-4244-4845-a460-fcbb43f582a6.glb |
+| `optics/holographic.obj` / `.mtl` | "Holographic" | https://poly.pizza/m/UHEJDoCrcf | https://static.poly.pizza/0e8d9e0d-4bdb-4cc0-b0eb-7e9d3904c5bc.glb |
+| `optics/sniper-scope.obj` / `.mtl` | "Rifle Scope" | https://poly.pizza/m/98ocxnqLFf | https://static.poly.pizza/84dfbb22-6215-453e-b0e5-16d6ffdc209e.glb |
+
+**Changes made (all three):** converted from GLB to OBJ + MTL with a small
+Python/trimesh script:
+
+1. **Transform.** Applied the GLB's node transform. That transform is a Z-up
+   to Y-up rotation and a unit scale, with no mirroring, so the faces keep
+   their winding.
+2. **Origin.** Moved the origin so that y = 0 is the bottom of the mount,
+   x = 0 is the lens centreline and z = 0 is the middle of the length.
+3. **Scale.** The sniper scope only was scaled uniformly by 0.8377, from
+   0.358 m to 0.300 m long. The other two keep their original size.
+4. **Groups.** Split the faces into `g body`, `g lens` (the glass) and
+   `g reticle` (the modelled aim mark).
+5. **Materials.**
+   - Converted the linear-RGB colours to sRGB `Kd`.
+   - Lifted the near-black greys to 0.10, 0.16 and 0.26 so the shape shows
+     under the game's lighting.
+   - Made the glass `lens` a light cyan with `d 0.35`.
+   - Wrote vertex positions only: no normals, no UVs.
+
+The geometry is otherwise unchanged. `MANIFEST.md` lists bounds, sight axes
+and lens positions.
+
 ---
 
 ## Note on the OBJ files

@@ -41,7 +41,10 @@ pub const CROSSHAIR_COLORS: [(u32, &str); 6] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Resume,
-    Disconnect,
+    /// Leave the match for the main menu.
+    MainMenu,
+    /// Leave the match and close the game.
+    QuitGame,
     /// Something in `Settings` changed and has been saved.
     SettingsChanged,
 }
@@ -123,7 +126,7 @@ impl PauseMenu {
                     return Some(MenuAction::Resume);
                 }
                 self.ui.begin(&nav);
-                let choice = button_column(&mut self.ui, "PAUSED", &["Resume", "Settings", "Disconnect"]);
+                let choice = button_column(&mut self.ui, "PAUSED", &["Resume", "Settings", "Main menu", "Quit game"]);
                 self.ui.end();
                 let style = settings.gamepad.button_style.resolve(gamepad::active_name().as_deref());
                 hints(
@@ -145,7 +148,8 @@ impl PauseMenu {
                         self.page = Page::Settings;
                         None
                     }
-                    Some(2) => Some(MenuAction::Disconnect),
+                    Some(2) => Some(MenuAction::MainMenu),
+                    Some(3) => Some(MenuAction::QuitGame),
                     _ => None,
                 }
             }

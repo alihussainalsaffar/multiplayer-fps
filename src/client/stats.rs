@@ -456,6 +456,7 @@ mod tests {
                 origin: (0.0, 0.0, 0.0),
                 yaw: 0.0,
                 pitch: 0.0,
+                aimed: false,
             },
             mine: true,
         };

@@ -78,12 +78,15 @@ fn main() {
         autoplay: args.autoplay,
         link: args.link,
     };
-    macroquad::Window::from_config(conf, play(connection, settings, options));
+    macroquad::Window::from_config(conf, play(connection, settings, history, options));
 }
 
-async fn play(connection: Connection, mut settings: Settings, options: SessionOptions) {
-    // Either way out of a console session ends the program.
-    let _ = session::run(connection, &mut settings, options).await;
+async fn play(connection: Connection, mut settings: Settings, history: History, options: SessionOptions) {
+    // Main menu from the pause menu carries on into the menus; quitting ends
+    // the program.
+    if let session::Exit::MainMenu = session::run(connection, &mut settings, options).await {
+        gui_session(history, settings, options).await;
+    }
     std::process::exit(0);
 }
 

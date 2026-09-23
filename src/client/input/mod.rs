@@ -86,6 +86,10 @@ pub struct Intent {
     pub prone: bool,
     /// Throw pressed this frame.
     pub throw_grenade: bool,
+    /// Aim down the sights this frame, hold or toggle already resolved.
+    pub aim: bool,
+    /// Hold breath to steady a scope (held).
+    pub hold_breath: bool,
     /// A quick-chat preset chosen this frame (send it like `chat`).
     pub quick_chat: Option<String>,
     /// The look this frame came from a stick: aim assist and button prompts
@@ -144,6 +148,8 @@ pub struct Input {
     pad_edges: PadEdges,
     key_stance: StanceResolver,
     pad_stance: StanceResolver,
+    /// With toggle aiming: are the sights up?
+    aim_toggled: bool,
     turn_boost: TurnBoost,
     quick_chat_wait: f32,
     sticks: StickReadout,
@@ -170,6 +176,7 @@ impl Input {
             pad_edges: PadEdges::new(),
             key_stance: StanceResolver::default(),
             pad_stance: StanceResolver::default(),
+            aim_toggled: false,
             turn_boost: TurnBoost::default(),
             quick_chat_wait: 0.0,
             sticks: StickReadout::default(),
@@ -210,9 +217,11 @@ impl Input {
     }
 
     /// Drop any toggled crouch or prone (on death or respawn).
+    /// A new life: no toggled crouch, prone or aim carried over.
     pub fn reset_stance(&mut self) {
         self.key_stance.reset();
         self.pad_stance.reset();
+        self.aim_toggled = false;
     }
 
     /// Read this frame. `chat_input` is the open chat line, edited in place.
@@ -328,6 +337,15 @@ impl Input {
         intent.reload = ctx.pressed(Action::Reload);
         intent.jump = ctx.pressed(Action::Jump);
         intent.throw_grenade = ctx.pressed(Action::ThrowGrenade);
+        intent.hold_breath = ctx.down(Action::HoldBreath);
+        intent.aim = if settings.aim_toggle {
+            if ctx.pressed(Action::AimDownSights) {
+                self.aim_toggled = !self.aim_toggled;
+            }
+            self.aim_toggled
+        } else {
+            ctx.down(Action::AimDownSights)
+        };
         intent.last_weapon = ctx.pressed(Action::LastWeapon);
         for action in [Action::Weapon1, Action::Weapon2, Action::Weapon3, Action::Weapon4, Action::Weapon5] {
             if ctx.pressed(action) {
@@ -616,6 +634,7 @@ mod tests {
                 origin: (0.0, 0.0, 0.0),
                 yaw: 0.0,
                 pitch: 0.0,
+                aimed: false,
             },
             mine: true,
         };
