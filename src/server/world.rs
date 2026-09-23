@@ -141,7 +141,8 @@ impl World {
             // A LAN browser asking who is out there: one small datagram back.
             (ClientMessage::Discover, _) => {
                 let info = self.info();
-                self.outbox.push(Outgoing::To(from, ServerMessage::Info(info)));
+                self.outbox
+                    .push(Outgoing::To(from, ServerMessage::Info(info)));
             }
             // Strangers only ever get to say JOIN.
             (_, None) => {}
@@ -160,7 +161,14 @@ impl World {
             (ClientMessage::Throw { yaw, pitch }, Some(id)) => {
                 self.throw(id, yaw, pitch, now);
             }
-            (ClientMessage::Fire { yaw, pitch, view_ms }, Some(id)) => {
+            (
+                ClientMessage::Fire {
+                    yaw,
+                    pitch,
+                    view_ms,
+                },
+                Some(id),
+            ) => {
                 // 0: the client has no snapshot yet, so no idea of our clock.
                 let view = (view_ms != 0).then_some(view_ms as f64 / 1000.0);
                 self.fire(id, yaw, pitch, view, now);
@@ -194,7 +202,10 @@ impl World {
         // a FIRE's view time refers to.
         self.history.record(
             now,
-            self.players.values().filter(|p| p.alive).map(|p| p.target()),
+            self.players
+                .values()
+                .filter(|p| p.alive)
+                .map(|p| p.target()),
         );
 
         // The epsilon keeps a 60 Hz tick landing on every other step despite
@@ -462,7 +473,15 @@ impl World {
             (true, Team::None) => " (team)",
             (false, _) => "",
         };
-        self.log.push(format!("chat{channel}: {}: {text}", player.name));
-        self.events.push(Event::Chat { player: id, team, text }, now);
+        self.log
+            .push(format!("chat{channel}: {}: {text}", player.name));
+        self.events.push(
+            Event::Chat {
+                player: id,
+                team,
+                text,
+            },
+            now,
+        );
     }
 }

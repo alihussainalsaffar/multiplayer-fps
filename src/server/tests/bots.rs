@@ -78,9 +78,14 @@ fn a_bot_steps_around_a_player_in_its_way() {
     place(&mut w, bot, 3.5, 2.5);
     place(&mut w, human, 4.0, 2.5);
     // Straight into the human: it goes around instead.
-    let to = w.bot_step(bot, (3.5, 2.5), (3.8, 2.5)).expect("a way around");
+    let to = w
+        .bot_step(bot, (3.5, 2.5), (3.8, 2.5))
+        .expect("a way around");
     let gap = (to.0 - 4.0).hypot(to.1 - 2.5);
-    assert!(gap >= crate::server::world::PERSONAL_SPACE, "ended {gap} away at {to:?}");
+    assert!(
+        gap >= crate::server::world::PERSONAL_SPACE,
+        "ended {gap} away at {to:?}"
+    );
     assert!(!collides(&w.map.maze, to.0, to.1));
     // With nobody in the way it goes where it wanted.
     assert_eq!(w.bot_step(bot, (3.5, 2.5), (3.4, 2.5)), Some((3.4, 2.5)));

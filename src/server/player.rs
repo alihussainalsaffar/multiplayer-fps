@@ -5,9 +5,9 @@ use std::net::SocketAddr;
 use macroquad::math::{vec3, Vec3};
 
 use crate::bot::Bot;
+use crate::game::projectile::GRENADES_START;
 use crate::game::trace::Target;
 use crate::game::weapons::ALL_WEAPONS;
-use crate::game::projectile::GRENADES_START;
 use crate::game::{Stance, Team, Weapon, MAX_HEALTH};
 use crate::protocol::{PlayerSnap, FLAG_ALIVE, FLAG_BOT, FLAG_PROTECTED, FLAG_RELOADING};
 

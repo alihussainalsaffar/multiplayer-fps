@@ -83,7 +83,8 @@ impl World {
                 .iter()
                 .zip(&self.pickup_back)
                 .filter(|(spot, back)| {
-                    back.is_none() && matches!(spot.kind, PickupKind::Health | PickupKind::MegaHealth)
+                    back.is_none()
+                        && matches!(spot.kind, PickupKind::Health | PickupKind::MegaHealth)
                 })
                 .map(|(spot, _)| spot.position()),
         );

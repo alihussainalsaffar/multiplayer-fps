@@ -162,7 +162,15 @@ pub fn shoot_at(w: &mut World, shooter: u32, victim: u32, height: f32, now: f64)
     let target = (w.players[&victim].x, w.players[&victim].y);
     let (yaw, pitch) = aim(w, shooter, target, height);
     let from = address_of(w, shooter);
-    w.handle(from, ClientMessage::Fire { yaw, pitch, view_ms: 0 }, now)
+    w.handle(
+        from,
+        ClientMessage::Fire {
+            yaw,
+            pitch,
+            view_ms: 0,
+        },
+        now,
+    )
 }
 
 pub const BODY: f32 = 0.3;

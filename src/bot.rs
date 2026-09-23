@@ -251,7 +251,10 @@ impl Bot {
 
     /// Hop now and then, only from its feet and not mid-hop already.
     fn maybe_jump(&mut self, rate: f32, dt: f32) {
-        if self.stance == Stance::Stand && self.airborne.is_none() && self.rng.next_f32() < rate * dt {
+        if self.stance == Stance::Stand
+            && self.airborne.is_none()
+            && self.rng.next_f32() < rate * dt
+        {
             self.airborne = Some(0.0);
         }
     }
@@ -910,7 +913,11 @@ mod tests {
             let action = sim.step(&mut bot, 0.02);
             assert!(!(action.throw && action.fire), "throw and fire at once");
             if action.throw {
-                assert!(action.pitch > -0.3 && action.pitch < 1.0, "lobbed at {}", action.pitch);
+                assert!(
+                    action.pitch > -0.3 && action.pitch < 1.0,
+                    "lobbed at {}",
+                    action.pitch
+                );
                 throws.push(tick as f32 * 0.02);
             }
         }
@@ -986,7 +993,10 @@ mod tests {
         }
         // 300 s of roaming at 0.04 hops a second: about a dozen.
         assert!((2..=40).contains(&hops), "{hops} hops");
-        assert!(airborne_ticks < 6000 / 10, "in the air {airborne_ticks} of 6000 ticks");
+        assert!(
+            airborne_ticks < 6000 / 10,
+            "in the air {airborne_ticks} of 6000 ticks"
+        );
     }
 
     #[test]

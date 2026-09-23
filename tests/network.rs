@@ -359,7 +359,11 @@ fn a_fire_is_broadcast_as_a_shot_and_a_hit_arrives_in_a_later_snapshot() {
         weapon: Weapon::Pistol,
     });
     std::thread::sleep(Duration::from_millis(350));
-    shooter.send(ClientMessage::Fire { yaw, pitch, view_ms: 0 });
+    shooter.send(ClientMessage::Fire {
+        yaw,
+        pitch,
+        view_ms: 0,
+    });
 
     let deadline = Instant::now() + Duration::from_secs(3);
     let (mut shot, mut hit) = (None, None);
@@ -425,7 +429,10 @@ fn a_thrown_grenade_flies_in_the_snapshots_then_explodes() {
     assert!(before > 0, "everyone spawns with grenades");
 
     // Lobbed straight up: it comes back down nearby, whatever the maze.
-    client.send(ClientMessage::Throw { yaw: 0.0, pitch: 1.2 });
+    client.send(ClientMessage::Throw {
+        yaw: 0.0,
+        pitch: 1.2,
+    });
     let snap = client.wait_for_snapshot(Duration::from_secs(3), |s| {
         s.rockets
             .iter()

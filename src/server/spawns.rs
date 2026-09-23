@@ -80,7 +80,15 @@ impl World {
         if let Some(bot) = player.bot.as_mut() {
             bot.respawn();
         }
-        self.events.push(Event::Spawn { player: id, x, y, yaw }, now);
+        self.events.push(
+            Event::Spawn {
+                player: id,
+                x,
+                y,
+                yaw,
+            },
+            now,
+        );
     }
 
     /// Bring back the dead whose wait is over. Nobody comes back while the

@@ -7,7 +7,7 @@ use super::{skin_name, CROSSHAIR_COLORS};
 use crate::client::settings::{Settings, CHARACTER_SKINS, FPS_CAPS};
 
 pub const ROW_H: f32 = 36.0;
-pub const ROWS: usize = 13;
+pub const ROWS: usize = 14;
 
 fn percent(value: f32) -> String {
     format!("{:.0}%", value * 100.0)
@@ -55,6 +55,8 @@ pub fn page(ui: &mut Ui, settings: &mut Settings, x: f32, top: f32, w: f32) -> b
     changed |= ui.slider_row(r, i, "Music volume", &mut settings.music_volume, (0.0, 1.0), 0.05, true, percent);
     let (r, i) = next();
     changed |= ui.toggle_row(r, i, "Show FPS and ping", &mut settings.show_fps);
+    let (r, i) = next();
+    changed |= ui.toggle_row(r, i, "Network graph", &mut settings.show_net_graph);
 
     let (r, i) = next();
     let names: Vec<String> = CROSSHAIR_COLORS.iter().map(|(_, n)| n.to_string()).collect();

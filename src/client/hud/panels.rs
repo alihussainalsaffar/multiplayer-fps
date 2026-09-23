@@ -192,7 +192,7 @@ impl Hud {
                 icon_world(cx + icon_w * 0.5, mid, icon_h * 1.2, alpha(DIM, a));
             } else if e.grenade {
                 // A grenade is narrower than a gun: centred in the same slot.
-                icon_grenade(cx + icon_w * 0.5, mid, icon_h * 1.75, alpha(mix(DIM, WARN, 0.35), a));
+                icon_grenade(cx + icon_w * 0.5, mid, icon_h * 1.7, alpha(DIM, a));
             } else {
                 icon_weapon(e.weapon, cx + icon_w * 0.5, mid, icon_h, alpha(DIM, a));
             }

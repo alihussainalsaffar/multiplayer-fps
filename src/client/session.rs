@@ -15,8 +15,8 @@ use super::audio::Audio;
 use super::autopilot::Autopilot;
 use super::effects::Effects;
 use super::frame::FramePacer;
-use super::hud::Hud;
-use super::input::Input;
+use super::hud::{Hud, MatchSummary};
+use super::input::{Action, Input};
 use super::interp::Interp;
 use super::local::LocalControl;
 use super::menu::{MenuAction, PauseMenu};
@@ -115,7 +115,12 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
             settings.save();
         }
         if intent.toggle_fps {
-            settings.show_fps = !settings.show_fps;
+            // F3 cycles: FPS counter, FPS plus the network graph, nothing.
+            (settings.show_fps, settings.show_net_graph) = match (settings.show_fps, settings.show_net_graph) {
+                (false, _) => (true, false),
+                (true, false) => (true, true),
+                (true, true) => (false, false),
+            };
             settings.save();
         }
 
@@ -161,6 +166,14 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
             hud.handle(event, &state);
             audio.handle(event, &state, settings);
         }
+        for medal in stats.take_medals() {
+            hud.medal(medal);
+        }
+        if state.phase == MatchPhase::Ended {
+            hud.set_stats(MatchSummary::from_tally(&stats.this_match));
+        }
+        hud.show_net_graph = settings.show_net_graph;
+        hud.throw_key = input.label(Action::ThrowGrenade);
         effects.update(dt, &state);
         hud.update(dt);
         audio.update(dt, &state, settings);

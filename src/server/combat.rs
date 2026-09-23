@@ -48,7 +48,14 @@ impl World {
     /// screen showed, for lag compensation; None traces against the present
     /// (bots, and clients that have no snapshot yet). Returns whether a shot
     /// actually went off.
-    pub(super) fn fire(&mut self, id: u32, yaw: f32, pitch: f32, view: Option<f64>, now: f64) -> bool {
+    pub(super) fn fire(
+        &mut self,
+        id: u32,
+        yaw: f32,
+        pitch: f32,
+        view: Option<f64>,
+        now: f64,
+    ) -> bool {
         if self.phase == MatchPhase::Ended {
             return false;
         }
@@ -105,8 +112,12 @@ impl World {
     /// are in the list too - they stop bullets, they just take no damage.
     pub(super) fn gather_targets(&mut self) {
         self.targets.clear();
-        self.targets
-            .extend(self.players.values().filter(|p| p.alive).map(|p| p.target()));
+        self.targets.extend(
+            self.players
+                .values()
+                .filter(|p| p.alive)
+                .map(|p| p.target()),
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -160,7 +171,14 @@ impl World {
 
     /// Deal damage through armour. The one door every source of damage goes
     /// through, so protection and friendly fire are enforced in one place.
-    pub(super) fn hurt(&mut self, attacker: u32, victim_id: u32, damage: i32, cause: Cause, now: f64) {
+    pub(super) fn hurt(
+        &mut self,
+        attacker: u32,
+        victim_id: u32,
+        damage: i32,
+        cause: Cause,
+        now: f64,
+    ) {
         if damage <= 0 || self.phase == MatchPhase::Ended {
             return;
         }

@@ -35,6 +35,8 @@ pub struct Settings {
     pub sfx_volume: f32,
     pub music_volume: f32,
     pub show_fps: bool,
+    /// The ping, loss and frame-time graph (F3 cycles FPS, graph, off).
+    pub show_net_graph: bool,
     /// Crosshair colour as 0xRRGGBB.
     pub crosshair_color: u32,
     /// Draw the 1974-style wireframe world instead of the textured one.
@@ -66,6 +68,7 @@ impl Default for Settings {
             sfx_volume: 1.0,
             music_volume: 0.45,
             show_fps: true,
+            show_net_graph: false,
             crosshair_color: 0x00ff_ffff,
             classic_render: false,
             bindings: Bindings::default(),
@@ -137,6 +140,7 @@ impl Settings {
                 "sfx_volume" => s.sfx_volume = float(value, 0.0, 1.0).unwrap_or(s.sfx_volume),
                 "music_volume" => s.music_volume = float(value, 0.0, 1.0).unwrap_or(s.music_volume),
                 "show_fps" => s.show_fps = boolean(value).unwrap_or(s.show_fps),
+                "show_net_graph" => s.show_net_graph = boolean(value).unwrap_or(s.show_net_graph),
                 "crosshair_color" => {
                     s.crosshair_color = u32::from_str_radix(value.trim_start_matches('#'), 16)
                         .ok()
@@ -164,7 +168,7 @@ impl Settings {
             "# maze wars settings - edit freely, bad values fall back to defaults\n\
              name = {}\nskin = {}\nsensitivity = {}\ninvert_y = {}\nfov = {}\n\
              fps_cap = {}\nvsync = {}\nmaster_volume = {}\nsfx_volume = {}\n\
-             music_volume = {}\nshow_fps = {}\ncrosshair_color = #{:06x}\nclassic_render = {}\n",
+             music_volume = {}\nshow_fps = {}\nshow_net_graph = {}\ncrosshair_color = #{:06x}\nclassic_render = {}\n",
             self.name,
             self.skin,
             self.sensitivity,
@@ -176,6 +180,7 @@ impl Settings {
             self.sfx_volume,
             self.music_volume,
             self.show_fps,
+            self.show_net_graph,
             self.crosshair_color,
             self.classic_render
         );

@@ -17,7 +17,8 @@ field (ambientCG, OpenGameArt).
 | Source | Author | Licence confirmed at |
 |---|---|---|
 | ambientCG | Lennart Demes (ambientCG.com) | https://docs.ambientcg.com/license/ ("All ambientCG assets use the Creative Commons CC0 1.0 Universal License") |
-| Kenney audio and font packs | Kenney Vleugels (www.kenney.nl) | `License.txt` inside each zip: "License: (Creative Commons Zero, CC0)" |
+| Kenney audio packs | Kenney Vleugels (www.kenney.nl) | `License.txt` inside each zip: "License: (Creative Commons Zero, CC0)" |
+| Google Fonts (Chakra Petch, Rajdhani) | The Chakra Petch Project Authors; Indian Type Foundry | SIL Open Font License 1.1, `OFL-*.txt` in `assets/fonts/` |
 | OpenGameArt "Gunshot Sounds" | Vincent Sevedge (uploaded by Tabasco) | The OGA page says CC0, but `sounds/creativecommons.txt` inside the zip says "Copyright (c) 2009 Vincent Sevedge ... Creative Commons Attribution 3.0 Unported License". We therefore treat it as **CC-BY 3.0** (https://creativecommons.org/licenses/by/3.0/), the stricter of the two, and attribute it. |
 | OpenGameArt "Gun reload sounds" | springyspringo | https://opengameart.org/content/gun-reload-sounds (License(s): CC0) |
 | OpenGameArt "4 Chiptunes (Adventure)" | Juhani Junkala (uploaded as SubspaceAudio) | https://opengameart.org/content/4-chiptunes-adventure (License(s): CC0) |
@@ -151,14 +152,14 @@ resampler, so every sound and music file here is 44100 Hz to avoid that.
 
 ## 4. Fonts: `assets/fonts/*.ttf`
 
-From **Kenney Fonts** (CC0):
-https://kenney.nl/media/pages/assets/kenney-fonts/8d5435c213-1677661710/kenney_kenney-fonts.zip
-(page: https://kenney.nl/assets/kenney-fonts)
+Both from the Google Fonts repository (https://github.com/google/fonts),
+licensed under the **SIL Open Font License 1.1**. The licence texts ship next
+to the fonts as `OFL-ChakraPetch.txt` and `OFL-Rajdhani.txt`.
 
-| File | Source file in pack | Changes |
-|---|---|---|
-| `hud.ttf` | `Fonts/Kenney Future.ttf` | renamed only |
-| `ui.ttf` | `Fonts/Kenney Future Narrow.ttf` | renamed only |
+| File | Font | Source | Changes |
+|---|---|---|---|
+| `hud.ttf` | Chakra Petch SemiBold, (c) 2018 The Chakra Petch Project Authors | `ofl/chakrapetch/ChakraPetch-SemiBold.ttf` | renamed only |
+| `ui.ttf` | Rajdhani SemiBold, (c) 2014 Indian Type Foundry | `ofl/rajdhani/Rajdhani-SemiBold.ttf` | renamed only |
 
-Note: Kenney Future draws lowercase letters as small capitals, so all text
-appears in capitals.
+These replaced the Kenney Future fonts used earlier, whose K and X were hard
+to tell from H at HUD sizes ("TRIPLE HILL").

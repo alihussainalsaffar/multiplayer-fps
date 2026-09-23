@@ -372,8 +372,14 @@ fn a_shot_at_standing_head_height_misses_a_prone_target_and_hits_a_standing_one(
     w.players.get_mut(&target).unwrap().stance = Stance::Stand;
     let later = now + 1.0;
     shoot_at(&mut w, shooter, target, HEAD, later);
-    assert!(health(&w, target) < MAX_HEALTH, "the same shot finds a standing head");
-    assert!(hits(&events(&mut w, later)).iter().any(|h| h.3), "a headshot");
+    assert!(
+        health(&w, target) < MAX_HEALTH,
+        "the same shot finds a standing head"
+    );
+    assert!(
+        hits(&events(&mut w, later)).iter().any(|h| h.3),
+        "a headshot"
+    );
 }
 
 #[test]
@@ -385,7 +391,10 @@ fn a_jumping_target_is_hit_higher_up() {
     assert_eq!(health(&w, target), MAX_HEALTH);
     w.players.get_mut(&target).unwrap().lift = 0.3;
     shoot_at(&mut w, shooter, target, over, now + 1.0);
-    assert!(health(&w, target) < MAX_HEALTH, "mid-jump the head is up there");
+    assert!(
+        health(&w, target) < MAX_HEALTH,
+        "mid-jump the head is up there"
+    );
 }
 
 #[test]
@@ -404,7 +413,11 @@ fn shots_leave_from_the_shooters_real_eye() {
         }
         let fired = shots(&shoot_at(&mut w, shooter, target, BODY, t));
         assert_eq!(fired.len(), 1);
-        assert!((fired[0].origin.1 - height).abs() < 1e-5, "{stance:?}: {:?}", fired[0].origin);
+        assert!(
+            (fired[0].origin.1 - height).abs() < 1e-5,
+            "{stance:?}: {:?}",
+            fired[0].origin
+        );
         t += 1.0;
     }
 }

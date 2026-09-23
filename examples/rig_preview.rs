@@ -11,13 +11,15 @@
 //! ```text
 //! cargo run --example rig_preview                  # live, animated
 //! cargo run --example rig_preview -- --shot FILE   # save a PNG and exit
-//!   --skin a..r   which character (default a)
+//!   --skin a..r   which character (default c)
 //!   --at T        animation clock for the shot, seconds (default 0.6)
+//!   --only N      frame just the Nth pose (0-based), close up
 //! ```
 //! With no `--shot` it animates (walk, crawl and jump cycle) until Escape.
 
 use std::f32::consts::FRAC_PI_2;
 
+use macroquad::miniquad::{Comparison, PipelineParams, ShaderSource, TextureWrap};
 use macroquad::models::{draw_mesh, Mesh};
 use macroquad::prelude::*;
 
@@ -42,12 +44,65 @@ fn arg_value(name: &str) -> Option<String> {
 fn main() {
     let conf = Conf {
         window_title: "rig_preview".to_string(),
-        window_width: 1400,
-        window_height: 800,
+        window_width: 1600,
+        window_height: 900,
         window_resizable: false,
         ..Default::default()
     };
     macroquad::Window::from_config(conf, run());
+}
+
+const VERTEX: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+attribute vec4 normal;
+varying lowp vec4 color;
+varying mediump vec2 uv;
+varying mediump vec3 nrm;
+uniform mat4 Model;
+uniform mat4 Projection;
+void main() {
+    nrm = normal.xyz;
+    color = color0 / 255.0;
+    uv = texcoord;
+    gl_Position = Projection * Model * vec4(position, 1.0);
+}
+"#;
+
+/// Texture times vertex colour, with a key light from above-front so the
+/// blocks read as solids.
+const FRAGMENT: &str = r#"#version 100
+precision mediump float;
+varying lowp vec4 color;
+varying mediump vec2 uv;
+varying mediump vec3 nrm;
+uniform sampler2D Texture;
+void main() {
+    vec3 n = normalize(nrm + vec3(0.0, 0.0001, 0.0));
+    float key = max(dot(n, normalize(vec3(0.4, 0.8, 0.5))), 0.0);
+    vec4 base = texture2D(Texture, uv) * color;
+    gl_FragColor = vec4(base.rgb * (0.45 + 0.65 * key), base.a);
+}
+"#;
+
+/// Depth-tested, depth-writing: macroquad's default pipeline is neither.
+fn solid_material() -> Material {
+    load_material(
+        ShaderSource::Glsl {
+            vertex: VERTEX,
+            fragment: FRAGMENT,
+        },
+        MaterialParams {
+            pipeline_params: PipelineParams {
+                depth_test: Comparison::LessOrEqual,
+                depth_write: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("preview shader compiles")
 }
 
 /// One character in the row: a label, its stance for the hitbox, and how
@@ -153,6 +208,12 @@ fn map_kd(mtl: &str) -> Option<String> {
 async fn texture(path: &str) -> Texture2D {
     let texture = load_texture(path).await.expect("texture loads");
     texture.set_filter(FilterMode::Nearest);
+    // Kenney's UVs run outside 0..1, as the game's library allows for.
+    let id = texture.raw_miniquad_id();
+    // Safe: called from the async main with a live graphics context.
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_context
+        .texture_set_wrap(id, TextureWrap::Repeat, TextureWrap::Repeat);
     texture
 }
 
@@ -167,7 +228,8 @@ fn empty_mesh(texture: &Texture2D) -> Mesh {
 /// Model-to-world for a character at `x` along the row, turned to face -X
 /// so the side camera sees it in profile.
 fn placed(index: usize) -> Mat4 {
-    Mat4::from_translation(vec3(index as f32 * SPACING, 0.0, 0.0)) * Mat4::from_rotation_y(FRAC_PI_2)
+    Mat4::from_translation(vec3(index as f32 * SPACING, 0.0, 0.0))
+        * Mat4::from_rotation_y(FRAC_PI_2)
 }
 
 /// Draw one stance's hitbox: the body cylinder and the head sphere, raised
@@ -197,54 +259,68 @@ fn draw_hitbox(at: Vec3, stance: Stance, lift: f32) {
     draw_sphere_wires(centre, HEAD_RADIUS, None, head);
 }
 
+/// The floor, then the posed characters (depth-tested, with `material`),
+/// then the hitboxes as wires on top of everything.
 fn draw_scene(
     rig: &HumanoidRig,
     skin: &Texture2D,
-    gun_model: &Model,
-    gun_tex: &Texture2D,
+    gun: (&Model, &Texture2D),
+    material: &Material,
     t: f32,
     hitboxes: bool,
 ) {
-    let weapon = Weapon::Smg;
-    let l = layout(weapon);
-    let grip = vec3(0.0, l.min.y * 0.55, l.max.z * 0.35);
-    for (i, pose) in poses().iter().enumerate() {
-        let state = (pose.state)(t);
-        let world = placed(i);
-        // A macroquad mesh holds at most 65k vertices; one character each.
-        let mut body = empty_mesh(skin);
-        rig.append_posed(&mut body, world, &state, WHITE);
-        draw_mesh(&body);
-        let mut gun = empty_mesh(gun_tex);
-        let frame = world
-            * rig.right_hand(&state)
-            * Mat4::from_scale(Vec3::splat(HELD_GUN))
-            * Mat4::from_translation(-grip);
-        gun_model.append_to(&mut gun, frame, WHITE);
-        draw_mesh(&gun);
-        if hitboxes {
-            draw_hitbox(world.transform_point3(Vec3::ZERO), pose.stance, state.lift);
-        }
-    }
-    // Floor, and the stance heights the poses are fitted to.
     let length = SPACING * poses().len() as f32;
-    let floor = Color::new(0.35, 0.37, 0.42, 1.0);
     draw_plane(
         vec3(length * 0.5 - SPACING * 0.5, 0.0, 0.0),
         vec2(length * 0.5 + 0.3, 1.2),
         None,
-        floor,
+        Color::new(0.33, 0.35, 0.4, 1.0),
     );
     let mut x = -0.6;
     while x < length {
-        draw_line_3d(vec3(x, 0.001, -1.2), vec3(x, 0.001, 1.2), Color::new(0.45, 0.47, 0.52, 1.0));
+        draw_line_3d(
+            vec3(x, 0.0, -1.2),
+            vec3(x, 0.0, 1.2),
+            Color::new(0.42, 0.44, 0.5, 1.0),
+        );
         x += 0.25;
+    }
+
+    let l = layout(Weapon::Smg);
+    let grip = vec3(0.0, l.min.y * 0.55, l.max.z * 0.35);
+    gl_use_material(material);
+    for (i, pose) in poses().iter().enumerate() {
+        let state = (pose.state)(t);
+        let world = placed(i);
+        let mut body = empty_mesh(skin);
+        rig.append_posed(&mut body, world, &state, WHITE);
+        draw_mesh(&body);
+        let mut held = empty_mesh(gun.1);
+        let frame = world
+            * rig.right_hand(&state)
+            * Mat4::from_scale(Vec3::splat(HELD_GUN))
+            * Mat4::from_translation(-grip);
+        gun.0.append_to(&mut held, frame, WHITE);
+        draw_mesh(&held);
+    }
+    gl_use_default_material();
+
+    if hitboxes {
+        for (i, pose) in poses().iter().enumerate() {
+            let state = (pose.state)(t);
+            draw_hitbox(
+                placed(i).transform_point3(Vec3::ZERO),
+                pose.stance,
+                state.lift,
+            );
+        }
     }
 }
 
 async fn run() {
-    let skin_letter = arg_value("--skin").unwrap_or_else(|| "a".to_string());
+    let skin_letter = arg_value("--skin").unwrap_or_else(|| "c".to_string());
     let shot = arg_value("--shot");
+    let only: Option<usize> = arg_value("--only").and_then(|s| s.parse().ok());
     let at: f32 = arg_value("--at")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0.6);
@@ -268,6 +344,7 @@ async fn run() {
         .model;
     let gun_tex = texture("assets/models/weapons/colormap.png").await;
 
+    let material = solid_material();
     let started = get_time();
     let mut frames = 0;
     loop {
@@ -281,41 +358,52 @@ async fn run() {
         };
         clear_background(Color::new(0.1, 0.11, 0.14, 1.0));
         let (w, h) = (screen_width() as i32, screen_height() as i32);
-        let middle = SPACING * (poses().len() as f32 - 1.0) * 0.5;
+        let middle = only.map_or(SPACING * (poses().len() as f32 - 1.0) * 0.5, |i| {
+            i as f32 * SPACING
+        });
+        // How far the cameras stand back: the whole row, or one character.
+        let back = if only.is_some() { 0.45 } else { 1.0 };
 
         // Top: side view, long lens so heights compare across the row.
-        set_camera(&Camera3D {
-            position: vec3(middle, 0.35, 16.0),
+        let half = (w as f32) / (h as f32 * 0.5);
+        let side = Camera3D {
+            position: vec3(middle, 0.35, 14.0 * back),
             target: vec3(middle, 0.35, 0.0),
             up: Vec3::Y,
-            fovy: 0.34,
+            fovy: 0.2,
+            aspect: Some(half),
             viewport: Some((0, h / 2, w, h / 2)),
             ..Default::default()
-        });
-        draw_scene(&rig, &skin, &gun_model, &gun_tex, t, true);
+        };
+        set_camera(&side);
+        draw_scene(&rig, &skin, (&gun_model, &gun_tex), &material, t, true);
 
-        // Bottom: three-quarter view from the front-left, no hitboxes.
+        // Bottom: three-quarter view from in front and to the side.
         set_camera(&Camera3D {
-            position: vec3(middle - 2.2, 2.2, 3.6),
-            target: vec3(middle, 0.2, 0.0),
+            position: vec3(middle, 0.1, 0.0) + vec3(-2.6, 1.7, 5.0) * back,
+            target: vec3(middle, 0.1, 0.0),
             up: Vec3::Y,
-            fovy: 0.95,
+            fovy: 0.55,
+            aspect: Some(half),
             viewport: Some((0, 0, w, h / 2)),
             ..Default::default()
         });
-        draw_scene(&rig, &skin, &gun_model, &gun_tex, t, false);
+        draw_scene(&rig, &skin, (&gun_model, &gun_tex), &material, t, false);
 
         set_default_camera();
-        let n = poses().len();
+        // Labels over each character in the side view.
+        let to_screen = side.matrix();
         for (i, pose) in poses().iter().enumerate() {
-            let x = (i as f32 + 0.5) / n as f32 * w as f32;
-            let size = measure_text(pose.label, None, 22, 1.0);
-            draw_text(pose.label, x - size.width * 0.5, 26.0, 22.0, WHITE);
+            let ndc = to_screen.project_point3(placed(i).transform_point3(vec3(0.0, 0.95, 0.0)));
+            let x = (ndc.x + 1.0) * 0.5 * w as f32;
+            let y = (1.0 - ndc.y) * 0.5 * h as f32 * 0.5;
+            let size = measure_text(pose.label, None, 20, 1.0);
+            draw_text(pose.label, x - size.width * 0.5, y, 20.0, WHITE);
         }
         draw_text(
-            "cyan: body cylinder   red: head sphere   (side view, then 3/4 view)",
+            "side view: cyan = body cylinder, red = head sphere (game::trace hitboxes)",
             12.0,
-            h as f32 - 12.0,
+            h as f32 * 0.5 - 10.0,
             18.0,
             Color::new(1.0, 1.0, 1.0, 0.6),
         );

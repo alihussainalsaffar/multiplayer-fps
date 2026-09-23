@@ -83,7 +83,12 @@ pub fn wall_distance(maze: &Maze, origin: Vec3, dir: Vec3, max: f32) -> f32 {
     if flat_length < 1e-6 {
         return limit.max(0.0);
     }
-    let wall = grid_distance(maze, vec2(origin.x, origin.z), flat / flat_length, limit * flat_length);
+    let wall = grid_distance(
+        maze,
+        vec2(origin.x, origin.z),
+        flat / flat_length,
+        limit * flat_length,
+    );
     (wall / flat_length).min(limit).max(0.0)
 }
 
@@ -99,8 +104,16 @@ pub fn grid_distance(maze: &Maze, from: Vec2, dir: Vec2, max: f32) -> f32 {
         if dir.y < 0.0 { -1 } else { 1 },
     );
     let delta = vec2(
-        if dir.x == 0.0 { f32::MAX } else { (1.0 / dir.x).abs() },
-        if dir.y == 0.0 { f32::MAX } else { (1.0 / dir.y).abs() },
+        if dir.x == 0.0 {
+            f32::MAX
+        } else {
+            (1.0 / dir.x).abs()
+        },
+        if dir.y == 0.0 {
+            f32::MAX
+        } else {
+            (1.0 / dir.y).abs()
+        },
     );
     let mut side = vec2(
         if dir.x < 0.0 {
@@ -372,7 +385,15 @@ mod tests {
         let mut maze = corridor();
         maze.set_wall(4, 1, true);
         let targets = [Target::standing(2, 6.5, 1.5)];
-        let shot = trace(&maze, eye(1.5, 1.5), aim_dir(0.0, -0.05), 40.0, &targets, 1, false);
+        let shot = trace(
+            &maze,
+            eye(1.5, 1.5),
+            aim_dir(0.0, -0.05),
+            40.0,
+            &targets,
+            1,
+            false,
+        );
         assert!(shot.hits.is_empty());
         assert!((shot.distance - 2.5).abs() < 0.1);
     }
@@ -380,10 +401,7 @@ mod tests {
     #[test]
     fn a_normal_shot_stops_at_the_first_player_and_a_piercing_one_does_not() {
         let maze = corridor();
-        let targets = [
-            Target::standing(3, 7.5, 1.5),
-            Target::standing(2, 4.5, 1.5),
-        ];
+        let targets = [Target::standing(3, 7.5, 1.5), Target::standing(2, 4.5, 1.5)];
         let dir = aim_dir(0.0, -0.05);
         let normal = trace(&maze, eye(1.5, 1.5), dir, 40.0, &targets, 1, false);
         assert_eq!(normal.hits.len(), 1);
@@ -414,7 +432,15 @@ mod tests {
     fn nobody_can_shoot_themselves() {
         let maze = corridor();
         let targets = [Target::standing(1, 1.5, 1.5)];
-        let shot = trace(&maze, eye(1.5, 1.5), aim_dir(0.0, -1.2), 40.0, &targets, 1, true);
+        let shot = trace(
+            &maze,
+            eye(1.5, 1.5),
+            aim_dir(0.0, -1.2),
+            40.0,
+            &targets,
+            1,
+            true,
+        );
         assert!(shot.hits.is_empty());
     }
 

@@ -114,7 +114,7 @@ fn glyph(medal: Medal, c: Vec2, s: f32, color: Color, a: f32) {
     let hole = Color::new(0.05, 0.06, 0.09, a);
     match medal {
         Medal::Headshot => icon_headshot(c.x, c.y, s * 0.95, color),
-        Medal::Humiliation => icon_weapon(Weapon::Pistol, c.x + s * 0.04, c.y + s * 0.02, s * 0.36, color),
+        Medal::Humiliation => icon_weapon(Weapon::Pistol, c.x + s * 0.06, c.y + s * 0.03, s * 0.46, color),
         Medal::FirstBlood => droplet(c, s, alpha(DANGER, a)),
         Medal::Shutdown => {
             let r = s * 0.36;
@@ -153,16 +153,19 @@ pub fn draw_emblem(medal: Medal, c: Vec2, r: f32, time: f32, a: f32) {
         star(c, r * 1.62, r * 0.9, 12, time * 0.6, alpha(color, a * 0.30));
     }
 
-    // Laurels: little leaves either side, from cyan up.
+    // Laurels from cyan up: leaves climbing both sides from the bottom,
+    // more of them the grander the medal.
     if tier >= 1 {
         let leaves = 2 + tier as usize;
+        let leaf = alpha(mix(color, WHITE, 0.1), a * 0.9);
         for side in [-1.0f32, 1.0] {
             for i in 0..leaves {
-                let ang = PI * 0.5 + side * (0.55 + i as f32 * 0.36);
-                let at = c + vec2(ang.cos(), ang.sin()) * r * 1.18;
-                let dir = vec2(-ang.sin(), ang.cos()) * side;
-                let tip = at - dir * r * 0.30 + vec2(0.0, -r * 0.05);
-                draw_line(at.x, at.y, tip.x, tip.y, (r * 0.13).max(1.5), alpha(color, a * 0.85));
+                // Screen angles: PI/2 is straight down; step up the side.
+                let ang = PI * 0.5 + side * (0.62 + i as f32 * 0.40);
+                let at = c + vec2(ang.cos(), ang.sin()) * r * 1.24;
+                // Along the rim, pointing up the wreath.
+                let rot = (ang + side * PI * 0.5).to_degrees() + side * 24.0;
+                draw_ellipse(at.x, at.y, r * 0.24, r * 0.10, rot, leaf);
             }
         }
     }
@@ -183,7 +186,11 @@ pub fn draw_emblem(medal: Medal, c: Vec2, r: f32, time: f32, a: f32) {
         draw_poly_lines(c.x, c.y, sides, r * 0.80, rot, (edge * 0.45).max(1.0), alpha(color, a * 0.45));
     }
 
-    let ink = if tier == 0 { INK } else { mix(INK, color, 0.55) };
+    let ink = match tier {
+        0 => INK,
+        1 => mix(INK, color, 0.55),
+        _ => mix(INK, color, 0.35),
+    };
     glyph(medal, c, r * 1.05, alpha(ink, a), a);
 }
 

@@ -151,7 +151,10 @@ fn a_rocket_flies_over_a_prone_player_and_on_into_the_wall() {
     run(&mut w, now, now + 0.6);
     let blasts = explosions(&events(&mut w, now + 0.6));
     assert_eq!(blasts.len(), 1);
-    assert!((blasts[0].0 - 7.0).abs() < 0.05, "went off on the wall: {blasts:?}");
+    assert!(
+        (blasts[0].0 - 7.0).abs() < 0.05,
+        "went off on the wall: {blasts:?}"
+    );
     let lost = MAX_HEALTH - health(&w, victim);
     assert!(
         lost < Weapon::Rocket.spec().damage,

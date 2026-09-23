@@ -156,7 +156,15 @@ impl World {
             self.hurt(owner, victim, spec.damage, cause, now);
         }
         let falloff = |distance| splash_damage(spec, distance);
-        self.splash(owner, at, impact.direct, cause, now, falloff, spec.self_damage);
+        self.splash(
+            owner,
+            at,
+            impact.direct,
+            cause,
+            now,
+            falloff,
+            spec.self_damage,
+        );
     }
 
     pub(super) fn push_explosion(&mut self, at: Vec3, now: f64) {

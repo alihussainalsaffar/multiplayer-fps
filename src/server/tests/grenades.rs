@@ -57,16 +57,26 @@ fn a_thrown_grenade_flies_in_the_snapshot_then_goes_off_when_the_fuse_ends() {
     let snap = w.snapshot(now);
     assert_eq!(snap.rockets.len(), 1);
     let g = &snap.rockets[0];
-    assert_eq!((g.kind, g.owner, g.yaw, g.pitch), (ProjectileKind::Grenade, ids[0], 0.0, 0.0));
+    assert_eq!(
+        (g.kind, g.owner, g.yaw, g.pitch),
+        (ProjectileKind::Grenade, ids[0], 0.0, 0.0)
+    );
     assert!(g.x > 2.5, "out in front of the thrower");
 
     let fuse = GRENADE_FUSE as f64;
     run(&mut w, now, now + fuse - 0.1);
-    assert_eq!(explosions(&events(&mut w, now + fuse - 0.1)), 0, "still ticking");
+    assert_eq!(
+        explosions(&events(&mut w, now + fuse - 0.1)),
+        0,
+        "still ticking"
+    );
     let rolled = w.snapshot(now + fuse - 0.1).rockets;
     assert_eq!(rolled.len(), 1);
     assert!(rolled[0].x > 4.0, "it flew and rolled: {:?}", rolled[0]);
-    assert!(!blocked(&w.map.maze, vec3(rolled[0].x, rolled[0].y, rolled[0].z)));
+    assert!(!blocked(
+        &w.map.maze,
+        vec3(rolled[0].x, rolled[0].y, rolled[0].z)
+    ));
 
     run(&mut w, now + fuse - 0.1, now + fuse + 0.1);
     assert_eq!(explosions(&events(&mut w, now + fuse + 0.1)), 1);
@@ -99,7 +109,10 @@ fn a_grenade_thrown_into_a_wall_starts_in_the_open() {
     place(&mut w, ids[0], 1.25, 3.5);
     throw(&mut w, ids[0], std::f32::consts::PI, 0.0, now);
     let start = w.grenades[0].grenade.pos;
-    assert!(!blocked(&w.map.maze, start), "born inside the wall at {start:?}");
+    assert!(
+        !blocked(&w.map.maze, start),
+        "born inside the wall at {start:?}"
+    );
     run(&mut w, now, now + 1.0);
     let later = w.grenades[0].grenade.pos;
     assert!(later.x > 1.0 && !blocked(&w.map.maze, later), "{later:?}");
@@ -126,7 +139,9 @@ fn the_blast_frags_with_the_grenade_flag_and_the_weapon_in_hand() {
         Event::Kill { killer, victim: v, weapon: Weapon::Railgun, headshot: false, grenade: true }
             if *killer == thrower && *v == victim)));
     assert!(
-        w.take_log().iter().any(|l| l == "kill: p0 fragged p1 (grenade)"),
+        w.take_log()
+            .iter()
+            .any(|l| l == "kill: p0 fragged p1 (grenade)"),
         "logged as a grenade kill"
     );
 }
@@ -145,7 +160,12 @@ fn the_splash_falls_off_stops_at_walls_and_spares_the_protected() {
     run(&mut w, now, now + STEP);
 
     let lost = |id| MAX_HEALTH - health(&w, id);
-    assert!(lost(near) > lost(far) && lost(far) > 0, "{} {}", lost(near), lost(far));
+    assert!(
+        lost(near) > lost(far) && lost(far) > 0,
+        "{} {}",
+        lost(near),
+        lost(far)
+    );
     assert!(lost(near) < GRENADE_SPLASH_DAMAGE);
     assert_eq!(lost(hidden), 0, "no splash through a wall");
     assert_eq!(lost(protected), 0, "spawn protection holds");
@@ -204,8 +224,15 @@ fn a_real_throw_lands_near_an_enemy_down_the_room() {
     place(&mut w, enemy, 6.0, 1.5);
     throw(&mut w, ids[0], 0.0, 0.0, now);
     run(&mut w, now, now + GRENADE_FUSE as f64 + 0.1);
-    assert!(health(&w, enemy) < MAX_HEALTH, "the blast should reach them");
-    assert_eq!(health(&w, ids[0]), MAX_HEALTH, "and not come back to the thrower");
+    assert!(
+        health(&w, enemy) < MAX_HEALTH,
+        "the blast should reach them"
+    );
+    assert_eq!(
+        health(&w, ids[0]),
+        MAX_HEALTH,
+        "and not come back to the thrower"
+    );
 }
 
 #[test]

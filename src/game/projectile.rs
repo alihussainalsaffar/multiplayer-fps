@@ -162,7 +162,11 @@ mod tests {
         let mut t = 0.0;
         while t < seconds {
             grenade.step(maze, dt);
-            assert!(!blocked(maze, grenade.pos), "ended a step inside something at {:?}", grenade.pos);
+            assert!(
+                !blocked(maze, grenade.pos),
+                "ended a step inside something at {:?}",
+                grenade.pos
+            );
             t += dt;
         }
     }
@@ -179,7 +183,11 @@ mod tests {
         }
         assert!(highest > start_y, "a level throw should still lob upward");
         run(&maze, &mut g, 3.0);
-        assert!((g.pos.y - GRENADE_RADIUS).abs() < 1e-3, "resting at {}", g.pos.y);
+        assert!(
+            (g.pos.y - GRENADE_RADIUS).abs() < 1e-3,
+            "resting at {}",
+            g.pos.y
+        );
         assert!(g.vel.length() < 0.05, "still moving at {}", g.vel.length());
     }
 
@@ -196,7 +204,11 @@ mod tests {
         for _ in 0..20 {
             heard |= g.step(&maze, 1.0 / 60.0);
         }
-        assert!(g.vel.x < 0.0, "should be heading back west, vel {:?}", g.vel);
+        assert!(
+            g.vel.x < 0.0,
+            "should be heading back west, vel {:?}",
+            g.vel
+        );
         assert!(g.pos.x < 8.0 - GRENADE_RADIUS);
         assert!(heard, "a hard hit on a wall makes a sound");
     }

@@ -14,7 +14,7 @@ use super::state::{ClientState, FxEvent};
 use crate::game::movement::walk;
 use crate::game::projectile::THROW_INTERVAL;
 use crate::game::rng::Rng;
-use crate::game::{Stance, Weapon, GRAVITY, JUMP_VELOCITY, RESPAWN_DELAY};
+use crate::game::{Stance, Weapon, GRAVITY, JUMP_VELOCITY, PLAYER_RADIUS, RESPAWN_DELAY};
 use crate::protocol::{ClientMessage, Shot, FLAG_PROTECTED, FLAG_RELOADING};
 
 /// Look limit up and down, radians. Matches what the server accepts.
@@ -43,8 +43,9 @@ pub struct LocalControl {
     step_distance: f32,
     rng: Rng,
     was_alive: bool,
-    /// Grenades thrown that the server has not yet counted.
-    throws_unconfirmed: u8,
+    /// Our own count right after a throw, before the server has had time to
+    /// agree; the lower of it and the server's is shown.
+    predicted_grenades: Option<u8>,
     last_throw_at: f32,
 }
 
@@ -67,7 +68,7 @@ impl LocalControl {
             // the one that decides damage.
             rng: Rng::new(0x5EED_1234_ABCD),
             was_alive: false,
-            throws_unconfirmed: 0,
+            predicted_grenades: None,
             last_throw_at: f32::NEG_INFINITY,
         }
     }
@@ -83,7 +84,7 @@ impl LocalControl {
         state.me.eye_height = Stance::Stand.eye_height();
         state.me.lift = 0.0;
         state.me.vertical_speed = 0.0;
-        self.throws_unconfirmed = 0;
+        self.predicted_grenades = None;
         self.predicted_mag = None;
         self.pending_switch = None;
         self.reload_started = None;
@@ -146,9 +147,9 @@ impl LocalControl {
         // Our throws show at once; the server's count catches up a round
         // trip later, or says a throw was refused.
         if now - self.last_throw_at > 0.6 {
-            self.throws_unconfirmed = 0;
+            self.predicted_grenades = None;
         }
-        state.me.grenades = snap.grenades.saturating_sub(self.throws_unconfirmed);
+        state.me.grenades = self.predicted_grenades.map_or(snap.grenades, |p| p.min(snap.grenades));
 
         // A switch is shown the moment the key is pressed; the snapshot either
         // confirms it or, after a while, has plainly refused it.
@@ -222,8 +223,8 @@ impl LocalControl {
             pitch: state.me.pitch,
         });
         self.last_throw_at = now;
-        self.throws_unconfirmed += 1;
         state.me.grenades -= 1;
+        self.predicted_grenades = Some(state.me.grenades);
         state.me.since_throw = 0.0;
     }
 
@@ -238,6 +239,12 @@ impl LocalControl {
             intent.strafe * pace,
             dt,
         );
+        // Other players are solid, as the server sees it: take as much of the
+        // step as does not walk into someone (whole, then one axis at a time).
+        let (x, y) = [(x, y), (x, before.1), (before.0, y), before]
+            .into_iter()
+            .find(|&at| !crowds(state, before, at))
+            .unwrap_or(before);
         state.me.x = x;
         state.me.y = y;
 
@@ -363,6 +370,18 @@ impl LocalControl {
     pub fn magazine(&self, state: &ClientState) -> Option<u32> {
         self.predicted_mag.or(state.my_snap.as_ref().map(|s| s.mag))
     }
+}
+
+/// Would standing at `to` put us inside another living player we were not
+/// already overlapping at `from`? (Overlaps from a spawn or lag are allowed
+/// to walk apart, never deeper in.)
+fn crowds(state: &ClientState, from: (f32, f32), to: (f32, f32)) -> bool {
+    let reach = 2.0 * PLAYER_RADIUS;
+    state.remotes.iter().filter(|r| r.snap.alive()).any(|r| {
+        let now = (to.0 - r.x).hypot(to.1 - r.y);
+        let before = (from.0 - r.x).hypot(from.1 - r.y);
+        now < reach && now < before
+    })
 }
 
 /// A typed chat line as sent: "/t hello" goes to the team only.
@@ -534,5 +553,114 @@ mod tests {
         assert!(!state.me.alive);
         assert!(state.me.respawn_in > RESPAWN_DELAY - 0.2);
         assert_eq!((state.me.x, state.me.y), before);
+    }
+
+    fn run(local: &mut LocalControl, state: &mut ClientState, net: &Net, intent: &Intent, frames: usize) {
+        let mut fx = Vec::new();
+        for _ in 0..frames {
+            state.time += 0.016;
+            local.update(state, intent, 0.016, net, &mut fx);
+        }
+    }
+
+    #[test]
+    fn a_jump_rises_to_the_jump_height_and_lands() {
+        let (mut local, mut state, net) = setup(Weapon::Smg, 30);
+        let jump = Intent {
+            jump: true,
+            ..Default::default()
+        };
+        run(&mut local, &mut state, &net, &jump, 1);
+        let mut highest: f32 = 0.0;
+        for _ in 0..90 {
+            run(&mut local, &mut state, &net, &Intent::default(), 1);
+            highest = highest.max(state.me.lift);
+        }
+        assert!((highest - crate::game::MAX_JUMP_HEIGHT).abs() < 0.05, "{highest}");
+        assert_eq!(state.me.lift, 0.0, "never landed");
+    }
+
+    #[test]
+    fn crouching_lowers_the_eye_and_slows_the_walk_and_prone_blocks_jumping() {
+        let (mut local, mut state, net) = setup(Weapon::Smg, 30);
+        let (x, y) = (state.me.x, state.me.y);
+        let crouch = Intent {
+            crouch: true,
+            ..Default::default()
+        };
+        run(&mut local, &mut state, &net, &crouch, 60);
+        assert_eq!(state.me.stance, Stance::Crouch);
+        assert!((state.me.eye().y - Stance::Crouch.eye_height()).abs() < 0.01);
+        let prone_jump = Intent {
+            prone: true,
+            jump: true,
+            ..Default::default()
+        };
+        run(&mut local, &mut state, &net, &prone_jump, 30);
+        assert_eq!(state.me.stance, Stance::Prone);
+        assert_eq!(state.me.lift, 0.0, "jumped out of a prone crawl");
+
+        // Same push, crouched vs standing: the crouched walk covers less ground.
+        let walk = |local: &mut LocalControl, state: &mut ClientState, crouch: bool| {
+            state.me.x = x;
+            state.me.y = y;
+            let before = (state.me.x, state.me.y);
+            let intent = Intent {
+                forward: 1.0,
+                crouch,
+                ..Default::default()
+            };
+            run(local, state, &net, &intent, 5);
+            (state.me.x - before.0).hypot(state.me.y - before.1)
+        };
+        let crouched = walk(&mut local, &mut state, true);
+        let standing = walk(&mut local, &mut state, false);
+        assert!(crouched < standing * 0.7, "{crouched} vs {standing}");
+    }
+
+    #[test]
+    fn grenades_are_counted_and_rate_limited() {
+        let (mut local, mut state, net) = setup(Weapon::Smg, 30);
+        state.my_snap.as_mut().unwrap().grenades = 2;
+        let throw = Intent {
+            throw_grenade: true,
+            ..Default::default()
+        };
+        run(&mut local, &mut state, &net, &throw, 1);
+        assert_eq!(state.me.grenades, 1, "shown at once");
+        // Held down: no second throw until the interval has passed.
+        run(&mut local, &mut state, &net, &throw, 10);
+        assert_eq!(state.me.grenades, 1);
+        // The server agrees a moment later; the count must not drop twice.
+        state.my_snap.as_mut().unwrap().grenades = 1;
+        run(&mut local, &mut state, &net, &Intent::default(), 1);
+        assert_eq!(state.me.grenades, 1);
+        run(&mut local, &mut state, &net, &throw, 60);
+        assert_eq!(state.me.grenades, 0);
+        // A throw the server never counted (refused) is given back.
+        run(&mut local, &mut state, &net, &Intent::default(), 60);
+        assert_eq!(state.me.grenades, 1);
+        state.my_snap.as_mut().unwrap().grenades = 0;
+        run(&mut local, &mut state, &net, &throw, 60);
+        assert_eq!(state.me.grenades, 0, "threw with none left");
+    }
+
+    #[test]
+    fn walking_into_another_player_stops_but_walking_away_does_not() {
+        let (_, mut state, _) = setup(Weapon::Smg, 30);
+        let mut other = snap(Weapon::Smg, 30, 60);
+        other.id = 2;
+        state.remotes.push(crate::client::state::RemotePlayer {
+            snap: other,
+            x: 5.0,
+            y: 5.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            anim: Default::default(),
+        });
+        assert!(crowds(&state, (4.0, 5.0), (4.7, 5.0)));
+        assert!(!crowds(&state, (3.0, 5.0), (4.0, 5.0)));
+        // Already overlapping (a shared spawn): moving apart is fine.
+        assert!(!crowds(&state, (4.8, 5.0), (4.7, 5.0)));
     }
 }

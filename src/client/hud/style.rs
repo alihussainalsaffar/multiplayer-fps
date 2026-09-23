@@ -409,76 +409,86 @@ pub fn icon_weapon(weapon: Weapon, cx: f32, cy: f32, h: f32, color: Color) {
     }
 }
 
-/// A frag grenade filling an `s` x `s` box centred on (x, y): a round body,
-/// the fuse head on top with its lever down the side, and the pin ring.
+/// A frag grenade filling an `s` x `s` box centred on (x, y): an oval
+/// pineapple body, the fuse on top, its lever standing off to the right and
+/// the pin ring to the left.
 pub fn icon_grenade(x: f32, y: f32, s: f32, color: Color) {
-    let r = s * 0.33;
-    let body = vec2(x - s * 0.04, y + s * 0.14);
-    draw_circle(body.x, body.y, r, color);
-    // Fuse head.
-    let head_w = r * 0.9;
-    let head_top = body.y - r - s * 0.14;
-    draw_rectangle(body.x - head_w * 0.5, head_top, head_w, s * 0.17, color);
-    // Lever: from the head down the right of the body.
+    let p = |dx: f32, dy: f32| vec2(x + dx * s, y + dy * s);
     let t = (s * 0.09).max(1.0);
-    let lever_top = vec2(body.x + head_w * 0.5, head_top + t * 0.5);
-    draw_line(lever_top.x - t * 0.5, lever_top.y, lever_top.x + r * 0.62, lever_top.y + s * 0.10, t, color);
-    draw_line(lever_top.x + r * 0.62, lever_top.y + s * 0.10, body.x + r * 1.02, body.y + r * 0.1, t, color);
-    // Pin ring, up and to the left.
-    let ring = (s * 0.11).max(1.5);
-    draw_circle_lines(body.x - head_w * 0.5 - ring * 0.6, head_top - ring * 0.1, ring, (t * 0.8).max(1.0), color);
-    // Segment grooves read only once the icon is big enough to hold them.
-    if s >= 22.0 {
-        let groove = Color::new(0.0, 0.0, 0.0, 0.35 * color.a);
-        let gt = (s * 0.035).max(1.0);
-        draw_line(body.x - r * 0.92, body.y, body.x + r * 0.92, body.y, gt, groove);
-        draw_line(body.x, body.y - r * 0.92, body.x, body.y + r * 0.92, gt, groove);
+    // Body.
+    let body = p(-0.02, 0.13);
+    draw_ellipse(body.x, body.y, s * 0.29, s * 0.35, 0.0, color);
+    // Fuse: a neck and a wider cap.
+    let neck = p(-0.10, -0.27);
+    draw_rectangle(neck.x, neck.y, s * 0.16, s * 0.07, color);
+    let cap = p(-0.14, -0.35);
+    draw_rectangle(cap.x, cap.y, s * 0.24, s * 0.09, color);
+    // Lever: off the cap, out and down, clear of the body so it reads.
+    let l0 = p(0.10, -0.32);
+    let l1 = p(0.27, -0.27);
+    let l2 = p(0.37, -0.06);
+    draw_line(l0.x, l0.y, l1.x, l1.y, t, color);
+    draw_line(l1.x, l1.y, l2.x, l2.y, t, color);
+    draw_circle(l1.x, l1.y, t * 0.5, color);
+    // Pin ring.
+    let ring = p(-0.27, -0.33);
+    draw_circle_lines(ring.x, ring.y, s * 0.10, (t * 0.8).max(1.0), color);
+    // Segment grooves, once the icon is big enough to hold them.
+    if s >= 18.0 {
+        let groove = Color::new(0.0, 0.0, 0.0, 0.40 * color.a);
+        let gt = (s * 0.045).max(1.0);
+        for dy in [0.02, 0.24] {
+            let q = p(0.0, dy);
+            let half = s * 0.27 * (1.0 - ((dy - 0.13) / 0.35).powi(2)).sqrt();
+            draw_line(body.x - half, q.y, body.x + half, q.y, gt, groove);
+        }
+        draw_line(body.x, body.y - s * 0.33, body.x, body.y + s * 0.33, gt, groove);
     }
 }
 
-/// A figure standing, crouching or prone, in an `s`-tall box whose bottom
-/// edge is the floor at `floor`, centred on `x`.
+/// A figure standing, crouching or prone, `s` tall, standing on the floor
+/// at `floor`, centred on `x`.
 pub fn icon_stance(stance: crate::game::Stance, x: f32, floor: f32, s: f32, color: Color) {
     use crate::game::Stance;
-    let t = (s * 0.13).max(1.5);
-    let head = s * 0.11;
-    let limb = |a: Vec2, b: Vec2| draw_line(a.x, a.y, b.x, b.y, t, color);
-    let joint = |p: Vec2| draw_circle(p.x, p.y, t * 0.5, color);
+    let t = (s * 0.10).max(1.5);
+    let head = s * 0.095;
     let p = |dx: f32, dy: f32| vec2(x + dx * s, floor - dy * s);
+    let limb = |a: Vec2, b: Vec2| {
+        draw_line(a.x, a.y, b.x, b.y, t, color);
+        draw_circle(b.x, b.y, t * 0.5, color);
+    };
     match stance {
         Stance::Stand => {
-            let (hip, neck) = (p(0.0, 0.46), p(0.0, 0.78));
-            draw_circle(x, floor - 0.89 * s, head, color);
-            limb(neck, hip);
-            limb(hip, p(-0.11, 0.0));
-            limb(hip, p(0.11, 0.0));
-            limb(p(0.0, 0.74), p(-0.14, 0.44));
-            limb(p(0.0, 0.74), p(0.14, 0.44));
-            for q in [neck, hip] {
-                joint(q);
-            }
+            let (shoulder, hip) = (p(0.0, 0.76), p(0.0, 0.46));
+            draw_circle(x, floor - 0.90 * s, head, color);
+            limb(shoulder, hip);
+            limb(hip, p(-0.10, 0.02));
+            limb(hip, p(0.10, 0.02));
+            limb(shoulder, p(-0.17, 0.47));
+            limb(shoulder, p(0.17, 0.47));
+            draw_circle(shoulder.x, shoulder.y, t * 0.55, color);
         }
         Stance::Crouch => {
-            let (hip, neck, knee) = (p(-0.06, 0.30), p(0.08, 0.58), p(0.14, 0.24));
-            draw_circle(x + 0.14 * s, floor - 0.69 * s, head, color);
-            limb(neck, hip);
+            // Knees bent, leaning into a forward-held weapon.
+            let (shoulder, hip, knee) = (p(0.07, 0.56), p(-0.08, 0.30), p(0.12, 0.26));
+            draw_circle(x + 0.13 * s, floor - 0.68 * s, head, color);
+            limb(shoulder, hip);
             limb(hip, knee);
-            limb(knee, p(0.08, 0.0));
-            limb(hip, p(-0.14, 0.0));
-            limb(p(0.07, 0.54), p(0.26, 0.40));
-            for q in [neck, hip, knee] {
-                joint(q);
-            }
+            limb(knee, p(0.08, 0.02));
+            limb(hip, p(-0.16, 0.02));
+            limb(shoulder, p(0.24, 0.44));
+            draw_circle(shoulder.x, shoulder.y, t * 0.55, color);
         }
         Stance::Prone => {
-            let (hip, neck) = (p(-0.16, 0.08), p(0.20, 0.10));
-            draw_circle(x + 0.32 * s, floor - 0.14 * s, head, color);
-            limb(neck, hip);
-            limb(hip, p(-0.46, 0.04));
-            limb(p(0.18, 0.10), p(0.42, 0.02));
-            for q in [neck, hip] {
-                joint(q);
-            }
+            // Flat, head up, arms out front; kept inside the same width.
+            let k = 0.78;
+            let q = |dx: f32, dy: f32| p(dx * k, dy);
+            let (shoulder, hip) = (q(0.16, 0.08), q(-0.14, 0.06));
+            draw_circle(x + 0.30 * k * s, floor - 0.15 * s, head, color);
+            limb(shoulder, hip);
+            limb(hip, q(-0.44, 0.03));
+            limb(shoulder, q(0.44, 0.04));
+            draw_circle(shoulder.x, shoulder.y, t * 0.55, color);
         }
     }
 }

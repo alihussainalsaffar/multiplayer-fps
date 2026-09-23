@@ -129,6 +129,9 @@ const KNEE_AT: f32 = 0.5;
 const CROUCH_THIGH: f32 = deg(88.0);
 const CROUCH_SHIN: f32 = deg(38.0);
 const CROUCH_LEAN: f32 = deg(26.0);
+/// Crouched, the knees turn out either side of the chest, as they do in a
+/// real squat (and so they show past the arms).
+const CROUCH_KNEES_OUT: f32 = deg(16.0);
 /// Leg swing of a crouched walk: a short shuffle, not a stride. The leg that
 /// swings back also sinks into its knee, which keeps the waddle low instead
 /// of vaulting the body over the planted foot.
@@ -161,8 +164,8 @@ const CRAWL_REACH: f32 = 0.03;
 /// height off the floor: the thighs come up and the knees fold. The arms
 /// rise a little for balance (the gun still aims true).
 const TUCK_AT: f32 = 0.2;
-const TUCK_THIGH: f32 = deg(50.0);
-const TUCK_KNEE: f32 = deg(95.0);
+const TUCK_THIGH: f32 = deg(45.0);
+const TUCK_KNEE: f32 = deg(80.0);
 const TUCK_ARMS: f32 = deg(10.0);
 
 /// Crouch and prone targets are taken from the gameplay stances, which are
@@ -251,11 +254,13 @@ struct Angles {
     /// Back bend at the waist, + leans back.
     torso: f32,
     breath: f32,
-    /// Per leg (left, right): thigh swing forward, knee fold, and splay out
-    /// to the side (+ towards +X).
+    /// Per leg (left, right): thigh swing forward, knee fold, splay out to
+    /// the side (+ towards +X), and turn out about the vertical (+ turns
+    /// the knee of a raised thigh towards -X).
     thigh: [f32; 2],
     knee: [f32; 2],
     splay: [f32; 2],
+    turn_out: [f32; 2],
     gun_raise: f32,
     support_raise: f32,
     /// Support arm turn-in about the torso's up axis (standing) and about
@@ -607,7 +612,8 @@ impl HumanoidRig {
         let death_arm = lerp(DEATH_ARM, PRONE_DEATH_ARM, prone);
         let crawl_arm = CRAWL_ARM * crawl * phase;
         let gun_rest = lerp(AIM_RAISE, PRONE_AIM_RAISE, prone) + crawl_arm;
-        let support_rest = lerp(SUPPORT_RAISE, PRONE_SUPPORT_RAISE, prone) - crawl_arm
+        let support_rest = lerp(SUPPORT_RAISE, PRONE_SUPPORT_RAISE, prone)
+            - crawl_arm
             - ARM_SWING * SUPPORT_SWING_SHARE * swing * stand;
         let gun_raise = lerp(gun_rest + arm_pitch + kick - bend, death_arm, fall) + flail;
         let support_raise = lerp(support_rest + arm_pitch - bend, death_arm, fall) - flail;
@@ -618,8 +624,11 @@ impl HumanoidRig {
         let turn_in_prone = -PRONE_TURN_IN * alive * prone;
         // Recoil shoves the shoulders back along the aim, which for a lying
         // torso is along its own up axis.
-        let shove = Mat4::from_rotation_x(-bend)
-            .transform_vector3(vec3(0.0, 0.0, RECOIL_SHOVE * self.height * recoil));
+        let shove = Mat4::from_rotation_x(-bend).transform_vector3(vec3(
+            0.0,
+            0.0,
+            RECOIL_SHOVE * self.height * recoil,
+        ));
 
         Angles {
             lie,
@@ -630,6 +639,8 @@ impl HumanoidRig {
             thigh,
             knee,
             splay,
+            // The left leg is at -X, so its knee turns out towards -X.
+            turn_out: [CROUCH_KNEES_OUT * depth, -CROUCH_KNEES_OUT * depth],
             gun_raise,
             support_raise,
             turn_in,
@@ -665,6 +676,7 @@ impl HumanoidRig {
                 * about(
                     j(part),
                     Mat4::from_rotation_z(a.splay[leg])
+                        * Mat4::from_rotation_y(a.turn_out[leg])
                         * Mat4::from_rotation_x(a.thigh[leg] + TUCK_THIGH * tuck),
                 );
             parts[part as usize] = thigh;
@@ -780,8 +792,7 @@ fn clip(model: &Model, cut: f32, keep_above: bool) -> Model {
             }
         }
         for k in 1..count.saturating_sub(1) {
-            out.indices
-                .extend([polygon[0], polygon[k], polygon[k + 1]]);
+            out.indices.extend([polygon[0], polygon[k], polygon[k + 1]]);
         }
     }
     out
@@ -805,7 +816,9 @@ fn joined(first: &Model, second: &Model) -> Model {
     model.vertices.extend_from_slice(&second.vertices);
     model.indices.extend_from_slice(&first.indices);
     let base = first.vertices.len() as u16;
-    model.indices.extend(second.indices.iter().map(|i| i + base));
+    model
+        .indices
+        .extend(second.indices.iter().map(|i| i + base));
     model
 }
 
@@ -855,26 +868,62 @@ mod tests {
         HumanoidRig::from_groups(groups, 2.7, true).expect("fixture rigs")
     }
 
+    /// Every vertex of the posed character, as `append_posed` draws it
+    /// (shins and all), tagged with its part.
+    fn posed(rig: &HumanoidRig, state: &AnimState) -> Vec<(Part, Vec3)> {
+        let mut mesh = Mesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            texture: None,
+        };
+        rig.append_posed(&mut mesh, Mat4::IDENTITY, state, WHITE);
+        let mut out = Vec::with_capacity(mesh.vertices.len());
+        let mut at = 0;
+        for part in Part::ALL {
+            let count = rig.parts[part as usize].vertices.len();
+            out.extend(
+                mesh.vertices[at..at + count]
+                    .iter()
+                    .map(|v| (part, v.position)),
+            );
+            at += count;
+        }
+        out
+    }
+
+    fn bounds_of(points: impl Iterator<Item = Vec3>) -> (Vec3, Vec3) {
+        points.fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), p| (lo.min(p), hi.max(p)),
+        )
+    }
+
     /// Bounds of one posed part.
     fn posed_bounds(rig: &HumanoidRig, part: Part, state: &AnimState) -> (Vec3, Vec3) {
-        let pose = rig.pose(state)[part as usize];
-        rig.parts[part as usize].vertices.iter().fold(
-            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-            |(lo, hi), v| {
-                let p = pose.transform_point3(v.position);
-                (lo.min(p), hi.max(p))
-            },
+        bounds_of(
+            posed(rig, state)
+                .into_iter()
+                .filter(|(p, _)| *p == part)
+                .map(|(_, v)| v),
         )
     }
 
     fn whole_bounds(rig: &HumanoidRig, state: &AnimState) -> (Vec3, Vec3) {
-        Part::ALL.iter().fold(
-            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-            |(lo, hi), part| {
-                let (a, b) = posed_bounds(rig, *part, state);
-                (lo.min(a), hi.max(b))
-            },
-        )
+        bounds_of(posed(rig, state).into_iter().map(|(_, v)| v))
+    }
+
+    /// A stance height in metres, in the fixture's (or any rig's) units.
+    fn metres(rig: &HumanoidRig, metres: f32) -> f32 {
+        stance_height(metres, rig.height)
+    }
+
+    /// The largest distance any vertex moves between two states.
+    fn largest_move(rig: &HumanoidRig, a: &AnimState, b: &AnimState) -> f32 {
+        posed(rig, a)
+            .into_iter()
+            .zip(posed(rig, b))
+            .map(|((_, p), (_, q))| (p - q).length())
+            .fold(0.0, f32::max)
     }
 
     fn close(a: Vec3, b: Vec3) -> bool {
@@ -1266,5 +1315,374 @@ mod tests {
             },
         );
         assert!(lo.y >= -0.01 && hi.y < 0.4 * 2.7, "fallen {lo} {hi}");
+    }
+
+    #[test]
+    fn a_crouched_head_sits_on_the_crouch_hitbox() {
+        use crate::game::trace::HEAD_RADIUS;
+        let rig = rig();
+        let crouched = AnimState {
+            crouch: 1.0,
+            ..AnimState::default()
+        };
+        let centre = rig.head_centre(&crouched);
+        let want = metres(&rig, Stance::Crouch.head_center());
+        assert!(
+            (centre.y - want).abs() < metres(&rig, 0.01),
+            "head centre {} vs hitbox {want}",
+            centre.y
+        );
+        // Its top is about where the head sphere's top is.
+        let (_, top) = posed_bounds(&rig, Part::Head, &crouched);
+        let want_top = metres(&rig, Stance::Crouch.head_center() + HEAD_RADIUS);
+        assert!(
+            (top.y - want_top).abs() < metres(&rig, 0.03),
+            "head top {} vs {want_top}",
+            top.y
+        );
+        // Knees bent: the thigh reaches forward of the hip, the shin comes
+        // back from the knee, the hips are well down and the back leans in.
+        let hip = rig.joints[Part::LegLeft as usize];
+        let solved = rig.solve(&crouched);
+        let thigh = solved.parts[Part::LegLeft as usize];
+        let (knee, hip_now) = (
+            thigh.transform_point3(rig.knees[0]),
+            thigh.transform_point3(hip),
+        );
+        let ankle = solved.shins[0].transform_point3(vec3(hip.x, 0.0, hip.z));
+        assert!(knee.z < hip_now.z - 0.3, "knee {knee} hip {hip_now}");
+        assert!(ankle.z > knee.z, "ankle {ankle} knee {knee}");
+        assert!(hip_now.y < hip.y * 0.6, "hips only down to {}", hip_now.y);
+        let up = solved.parts[Part::Torso as usize].transform_vector3(Vec3::Y);
+        assert!(up.z < -0.2, "torso up is {up}");
+        // The gun is still level, lower, and still in front of the chest.
+        let hand = rig.right_hand(&crouched);
+        assert!(close(hand.transform_vector3(Vec3::NEG_Z), Vec3::NEG_Z));
+        let standing = rig
+            .right_hand(&AnimState::default())
+            .transform_point3(Vec3::ZERO);
+        let grip = hand.transform_point3(Vec3::ZERO);
+        assert!(grip.y < standing.y - 0.3 && grip.z < -0.5, "grip {grip}");
+    }
+
+    #[test]
+    fn crouched_feet_stay_on_the_floor_walking_or_not() {
+        let rig = rig();
+        for speed in [0.0, 0.55, 1.0] {
+            for step in 0..32 {
+                let state = AnimState {
+                    crouch: 1.0,
+                    speed,
+                    walk_phase: step as f32 * PI / 16.0,
+                    ..AnimState::default()
+                };
+                let (lo, _) = whole_bounds(&rig, &state);
+                assert!(
+                    lo.y.abs() < 1e-3,
+                    "speed {speed} step {step}: lowest {}",
+                    lo.y
+                );
+                // And what touches is a foot.
+                let feet =
+                    [Part::LegLeft, Part::LegRight].map(|leg| posed_bounds(&rig, leg, &state).0.y);
+                let foot = feet[0].min(feet[1]);
+                assert!(
+                    foot.abs() < 1e-3,
+                    "speed {speed} step {step}: feet at {feet:?}"
+                );
+            }
+        }
+        // Standing still both feet are down.
+        let still = AnimState {
+            crouch: 1.0,
+            ..AnimState::default()
+        };
+        for leg in [Part::LegLeft, Part::LegRight] {
+            let (lo, _) = posed_bounds(&rig, leg, &still);
+            assert!(lo.y.abs() < 0.02 * rig.height, "{leg:?} at {}", lo.y);
+        }
+        // A waddle keeps the head low and still takes steps.
+        let walking = |phase: f32| AnimState {
+            walk_phase: phase,
+            speed: 0.55,
+            ..still
+        };
+        let highest = (0..32)
+            .map(|step| rig.head_centre(&walking(step as f32 * PI / 16.0)).y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            highest < metres(&rig, Stance::Crouch.head_center() + 0.03),
+            "waddle head up to {highest}"
+        );
+        let hip = rig.joints[Part::LegLeft as usize];
+        let sole = |phase: f32| {
+            rig.solve(&walking(phase)).shins[0]
+                .transform_point3(vec3(hip.x, 0.0, hip.z))
+                .z
+        };
+        let step = sole(3.0 * FRAC_PI_2) - sole(FRAC_PI_2);
+        assert!(step > 0.05 * rig.height, "the left foot only steps {step}");
+    }
+
+    #[test]
+    fn prone_lies_flat_along_the_facing_below_the_prone_hitbox() {
+        let rig = rig();
+        let prone = AnimState {
+            prone: 1.0,
+            ..AnimState::default()
+        };
+        let (lo, hi) = whole_bounds(&rig, &prone);
+        assert!(lo.y.abs() < 1e-3, "lies at {}", lo.y);
+        assert!(hi.y < metres(&rig, 0.35), "still {} tall", hi.y);
+        let centre = rig.head_centre(&prone);
+        assert!(
+            (centre.y - metres(&rig, Stance::Prone.head_center())).abs() < metres(&rig, 0.01),
+            "head centre at {}",
+            centre.y
+        );
+        // Along the facing: the torso's up axis points (nearly) forward, the
+        // head is forward of the torso and the legs are behind it.
+        let solved = rig.solve(&prone);
+        let up = solved.parts[Part::Torso as usize].transform_vector3(Vec3::Y);
+        assert!(up.z < -0.95, "torso up is {up}");
+        let middle = |part: Part| {
+            let (lo, hi) = posed_bounds(&rig, part, &prone);
+            (lo + hi) * 0.5
+        };
+        let torso = middle(Part::Torso);
+        assert!(centre.z < torso.z - 0.3, "head {centre} torso {torso}");
+        for leg in [Part::LegLeft, Part::LegRight] {
+            assert!(middle(leg).z > torso.z + 0.5, "{leg:?} at {}", middle(leg));
+        }
+        // Lying over the spot the hitbox is on: the body (arms aside) is
+        // centred on the origin, and its middle, the torso, is inside the
+        // prone cylinder.
+        let body = bounds_of(
+            posed(&rig, &prone)
+                .into_iter()
+                .filter(|(p, _)| !matches!(p, Part::ArmLeft | Part::ArmRight))
+                .map(|(_, v)| v),
+        );
+        assert!(
+            (body.0.z + body.1.z).abs() < 0.02 * rig.height,
+            "body z {body:?}"
+        );
+        let radius = metres(&rig, crate::game::trace::BODY_RADIUS * 1.2);
+        assert!(torso.z.abs() < radius, "torso centre at {torso}");
+        // Arms forward, holding the gun level out in front of the head.
+        let hand = rig.right_hand(&prone);
+        assert!(close(hand.transform_vector3(Vec3::NEG_Z), Vec3::NEG_Z));
+        let grip = hand.transform_point3(Vec3::ZERO);
+        assert!(
+            grip.z < centre.z && grip.y < metres(&rig, 0.3),
+            "grip {grip}"
+        );
+    }
+
+    #[test]
+    fn prone_aim_only_nods_and_crawling_stays_low() {
+        let rig = rig();
+        let prone = AnimState {
+            prone: 1.0,
+            aim_pitch: 0.8,
+            ..AnimState::default()
+        };
+        let gun = rig.right_hand(&prone).transform_vector3(Vec3::NEG_Z);
+        assert!(
+            (gun.y - PRONE_PITCH_LIMIT.sin()).abs() < 1e-3,
+            "prone gun points {gun}"
+        );
+        let face = rig.pose(&prone)[Part::Head as usize].transform_vector3(Vec3::NEG_Z);
+        assert!(face.y > 0.05 && face.y < 0.3, "face points {face}");
+        // Crawling moves the limbs in turn, a little, and stays down.
+        let crawl = |phase: f32| AnimState {
+            prone: 1.0,
+            speed: 1.0,
+            walk_phase: phase,
+            ..AnimState::default()
+        };
+        let still = AnimState {
+            prone: 1.0,
+            ..AnimState::default()
+        };
+        for phase in [FRAC_PI_2, 3.0 * FRAC_PI_2] {
+            let moved = largest_move(&rig, &still, &crawl(phase));
+            assert!(
+                moved > 0.05 && moved < 0.25 * rig.height,
+                "crawl moves {moved}"
+            );
+            let (lo, hi) = whole_bounds(&rig, &crawl(phase));
+            assert!(lo.y.abs() < 1e-3 && hi.y < metres(&rig, 0.35), "{lo} {hi}");
+        }
+        let heel = |leg: Part, phase: f32| posed_bounds(&rig, leg, &crawl(phase)).1.y;
+        assert!(heel(Part::LegLeft, FRAC_PI_2) > heel(Part::LegLeft, 3.0 * FRAC_PI_2));
+        assert!(heel(Part::LegRight, 3.0 * FRAC_PI_2) > heel(Part::LegRight, FRAC_PI_2));
+    }
+
+    #[test]
+    fn a_jump_lifts_the_body_and_tucks_the_legs() {
+        let rig = rig();
+        for base in [
+            AnimState::default(),
+            AnimState {
+                crouch: 1.0,
+                ..AnimState::default()
+            },
+        ] {
+            let lift = 0.3 * rig.height;
+            let jumping = AnimState { lift, ..base };
+            let (lo, _) = whole_bounds(&rig, &jumping);
+            // The lowest point leaves the floor by the lift; tucking only
+            // takes the feet higher.
+            assert!(lo.y >= lift - 1e-4, "lowest {} for lift {lift}", lo.y);
+            assert!(lo.y < lift + 0.25 * rig.height, "lowest {}", lo.y);
+            // Everything above the hips rises by exactly the lift.
+            let head = |state: &AnimState| rig.head_centre(state);
+            assert!((head(&jumping) - head(&base) - Vec3::Y * lift).length() < 1e-4);
+            // Knees up: they come up towards the chest.
+            let knee = |state: &AnimState| {
+                let solved = rig.solve(state);
+                let knee = solved.parts[Part::LegLeft as usize].transform_point3(rig.knees[0]);
+                knee.y
+                    - solved.parts[Part::Torso as usize]
+                        .transform_point3(Vec3::ZERO)
+                        .y
+            };
+            assert!(knee(&jumping) > knee(&base) + 0.1);
+            // The arms rise, but the gun still aims level.
+            let grip = |state: &AnimState| rig.right_hand(state).transform_point3(Vec3::ZERO);
+            assert!(grip(&jumping).y > grip(&base).y + lift);
+            let gun = rig.right_hand(&jumping).transform_vector3(Vec3::NEG_Z);
+            assert!(close(gun, Vec3::NEG_Z), "gun points {gun}");
+        }
+        // No lift, no tuck.
+        let tiny = AnimState {
+            lift: 1e-6,
+            ..AnimState::default()
+        };
+        assert!(largest_move(&rig, &tiny, &AnimState::default()) < 1e-4);
+    }
+
+    #[test]
+    fn stance_blends_are_continuous() {
+        let rig = rig();
+        let base = AnimState {
+            walk_phase: 1.1,
+            speed: 0.5,
+            aim_pitch: 0.3,
+            ..AnimState::default()
+        };
+        let with = |crouch: f32, prone: f32, lift: f32| AnimState {
+            crouch,
+            prone,
+            lift,
+            ..base
+        };
+        // Right where the blends are halfway.
+        let step = largest_move(&rig, &with(0.49, 0.0, 0.0), &with(0.51, 0.0, 0.0));
+        assert!(step < 0.03 * rig.height, "crouch 0.49 -> 0.51 moves {step}");
+        let step = largest_move(&rig, &with(0.0, 0.49, 0.0), &with(0.0, 0.51, 0.0));
+        assert!(step < 0.04 * rig.height, "prone 0.49 -> 0.51 moves {step}");
+        // And all the way along each blend (including crouch into prone, as
+        // the client eases one out while the other comes in), no step jumps.
+        let paths: [fn(f32) -> (f32, f32, f32); 4] = [
+            |t| (t, 0.0, 0.0),
+            |t| (0.0, t, 0.0),
+            |t| (1.0 - t, t, 0.0),
+            |t| (0.0, 0.0, t * 0.5),
+        ];
+        for (index, path) in paths.iter().enumerate() {
+            for k in 0..100 {
+                let (a, b) = (path(k as f32 / 100.0), path((k + 1) as f32 / 100.0));
+                let step = largest_move(&rig, &with(a.0, a.1, a.2), &with(b.0, b.1, b.2));
+                assert!(
+                    step < 0.04 * rig.height,
+                    "path {index} step {k} moves {step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn death_works_from_every_stance() {
+        let rig = rig();
+        for alive in [
+            AnimState {
+                crouch: 1.0,
+                speed: 0.5,
+                walk_phase: 0.7,
+                ..AnimState::default()
+            },
+            AnimState {
+                prone: 1.0,
+                speed: 1.0,
+                walk_phase: 2.0,
+                aim_pitch: 0.4,
+                ..AnimState::default()
+            },
+        ] {
+            let mut previous = alive;
+            // Fine steps: the fall starts fast (an ease-out), but smoothly.
+            for step in 0..=200 {
+                let state = AnimState {
+                    death: step as f32 / 200.0,
+                    ..alive
+                };
+                let (lo, _) = whole_bounds(&rig, &state);
+                assert!(lo.y.abs() < 1e-3, "death {}: lowest {}", state.death, lo.y);
+                let moved = largest_move(&rig, &previous, &state);
+                assert!(
+                    moved < 0.04 * rig.height,
+                    "death {}: jumps {moved}",
+                    state.death
+                );
+                previous = state;
+            }
+            let dead = AnimState {
+                death: 1.0,
+                ..alive
+            };
+            let (_, hi) = whole_bounds(&rig, &dead);
+            assert!(hi.y < 0.4 * rig.height, "still {} tall", hi.y);
+            let (head_lo, head_hi) = posed_bounds(&rig, Part::Head, &dead);
+            if alive.prone > 0.0 {
+                // Face down where it lay: the head is still in front.
+                assert!(head_hi.z < 0.0, "head at z {head_hi}");
+            } else {
+                // A crouched body straightens and falls backward.
+                assert!(head_lo.z > 1.0, "head at z {head_lo}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_real_character_fits_the_stance_hitboxes() {
+        use crate::game::trace::HEAD_RADIUS;
+        let groups = obj::load_groups(include_str!("../assets/models/character.obj"), None)
+            .expect("character.obj parses");
+        let rig = HumanoidRig::from_groups(groups, PLAYER_HEIGHT, true).expect("character rigs");
+        let crouched = AnimState {
+            crouch: 1.0,
+            ..AnimState::default()
+        };
+        let prone = AnimState {
+            prone: 1.0,
+            ..AnimState::default()
+        };
+        let crouch_head = rig.head_centre(&crouched).y;
+        let want = Stance::Crouch.head_center();
+        assert!((crouch_head - want).abs() < 0.01, "{crouch_head}");
+        let prone_head = rig.head_centre(&prone).y;
+        let want = Stance::Prone.head_center();
+        assert!((prone_head - want).abs() < 0.01, "{prone_head}");
+        let (_, top) = whole_bounds(&rig, &prone);
+        assert!(top.y < 0.35, "prone top {}", top.y);
+        let (_, top) = posed_bounds(&rig, Part::Head, &crouched);
+        let want = Stance::Crouch.head_center() + HEAD_RADIUS;
+        assert!(
+            (top.y - want).abs() < 0.03,
+            "crouched head top {} vs {want}",
+            top.y
+        );
     }
 }

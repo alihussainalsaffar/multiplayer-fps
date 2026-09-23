@@ -18,7 +18,7 @@ const STANCE_SLOT_W: f32 = 34.0;
 const SIDE_GAP: f32 = 6.0;
 const FLASH_LIFE: f32 = 0.55;
 
-pub(super) const NET_W: f32 = 204.0;
+pub(super) const NET_W: f32 = 228.0;
 pub(super) const NET_H: f32 = 98.0;
 
 impl Hud {
@@ -104,8 +104,8 @@ impl Hud {
         } else {
             INK
         };
-        let floor = y + h - ui.px(15.0);
-        let s = ui.px(32.0);
+        let floor = y + h - ui.px(14.0);
+        let s = ui.px(42.0);
         let lift = if airborne { (state.me.lift * ui.px(18.0)).clamp(ui.px(2.0), ui.px(7.0)) } else { 0.0 };
         // The floor, and a shadow that shrinks as the figure rises.
         let fw = ui.px(11.0) * (1.0 - lift / ui.px(14.0));
@@ -183,10 +183,11 @@ impl Hud {
             }
             prev = Some(top);
         }
-        self.fonts.text_at(ui, &scale.to_string(), gx + gw - ui.px(3.0), gy + ui.cap(Size::Tiny) + ui.px(2.0), Size::Tiny, Face::Hud, alpha(FAINT, 0.9), Align::Right);
+        // The scale, top left: the newest bars are on the right.
+        self.fonts.text(ui, &scale.to_string(), gx + ui.px(3.0), gy + ui.cap(Size::Tiny) + ui.px(2.0), Size::Tiny, Face::Hud, alpha(FAINT, 0.9));
 
         // Rows 3 and 4: frame pacing on the left, the link on the right.
-        let col2 = x + w * 0.5 + ui.px(4.0);
+        let col2 = x + ui.px(124.0);
         let row3 = gy + gh + ui.px(17.0);
         let row4 = row3 + ui.px(17.0);
         let pair = |label: &str, value: &str, x: f32, base: f32, color: Color| {
@@ -198,11 +199,14 @@ impl Hud {
         let avg = if state.fps > 0.5 { 1000.0 / state.fps } else { 0.0 };
         let worst = net.worst_frame_ms().max(avg);
         let hitch = if worst > 50.0 { DANGER } else if worst > 25.0 { WARN } else { INK };
-        pair("MS ", &format!("{avg:.1}/{worst:.0}"), x + pad, row4, hitch);
+        // Average frame, and the worst in the graph's window.
+        pair("FRAME ", &format!("{avg:.1}/{worst:.0}"), x + pad, row4, hitch);
         let jitter = net.jitter();
-        pair("JIT ", &format!("{jitter:.0} MS"), col2, row3, if jitter > 20.0 { WARN } else { INK });
+        pair("JITTER ", &format!("{jitter:.0} MS"), col2, row3, if jitter > 20.0 { WARN } else { INK });
         match net.stale_for() {
-            Some(s) => pair("SNAP ", &format!("STALE {s:.1}S"), col2, row4, DANGER),
+            // No label while stale: the warning needs the room.
+            Some(s) if s < 10.0 => pair("", &format!("STALE {s:.1}S"), col2, row4, DANGER),
+            Some(s) => pair("", &format!("STALE {s:.0}S"), col2, row4, DANGER),
             None => pair("SNAP ", "OK", col2, row4, GOOD),
         }
     }

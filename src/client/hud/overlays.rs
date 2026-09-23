@@ -156,7 +156,11 @@ impl Hud {
         let summary_gap = ui.px(12.0);
         let summary_h = summary.map_or(0.0, |_| ui.px(super::summary::SUMMARY_H) + summary_gap);
         let total_h = title_h + body_h + ui.px(40.0) + summary_h - if summary.is_some() { ui.px(28.0) } else { 0.0 };
-        let mut y = ((ui.sh - total_h) * 0.5).max(ui.margin);
+        // Centred, but kept below the clock and the announcements under it
+        // when there is room; a very full board may still have to climb.
+        let clear_top = if ended { ui.margin + ui.px(104.0) } else { ui.margin };
+        let fit_top = (ui.sh - ui.margin - total_h).max(ui.margin);
+        let mut y = ((ui.sh - total_h) * 0.5).max(clear_top).min(fit_top);
 
         // Title block.
         if ended {

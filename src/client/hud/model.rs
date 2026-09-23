@@ -1028,10 +1028,12 @@ mod tests {
 
     #[test]
     fn match_summary_lists_only_weapons_used() {
-        let mut t = Tally::default();
-        t.kills = 9;
-        t.deaths = 3;
-        t.best_streak = 5;
+        let mut t = Tally {
+            kills: 9,
+            deaths: 3,
+            best_streak: 5,
+            ..Default::default()
+        };
         t.fired[Weapon::Smg.index() as usize] = 40;
         t.landed[Weapon::Smg.index() as usize] = 10;
         t.weapon_kills[Weapon::Rocket.index() as usize] = 2;

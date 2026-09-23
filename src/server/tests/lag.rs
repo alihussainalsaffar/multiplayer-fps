@@ -33,7 +33,15 @@ fn chase(after: f64) -> (World, u32, u32, f64, f64) {
 fn fire_at(w: &mut World, shooter: u32, at: (f32, f32), view_ms: u32, now: f64) {
     let (yaw, pitch) = aim(w, shooter, at, BODY);
     let from = address_of(w, shooter);
-    w.handle(from, ClientMessage::Fire { yaw, pitch, view_ms }, now);
+    w.handle(
+        from,
+        ClientMessage::Fire {
+            yaw,
+            pitch,
+            view_ms,
+        },
+        now,
+    );
 }
 
 #[test]
@@ -64,7 +72,11 @@ fn a_stale_view_is_clamped_to_the_longest_rewind() {
     let (mut w, shooter, target, left, now) = chase(0.3);
     assert!(now - (left - 0.1) > MAX_REWIND);
     fire_at(&mut w, shooter, SEEN, ms(left - 0.1), now);
-    assert_eq!(health(&w, target), MAX_HEALTH, "no rewind past {MAX_REWIND} s");
+    assert_eq!(
+        health(&w, target),
+        MAX_HEALTH,
+        "no rewind past {MAX_REWIND} s"
+    );
     let (mut w, shooter, target, left, now) = chase(0.3);
     fire_at(&mut w, shooter, GONE, ms(left - 0.1), now);
     assert_eq!(
@@ -148,7 +160,10 @@ fn history_keeps_about_a_second() {
     for n in 0..200 {
         t = n as f64 * STEP;
         let x = n as f32;
-        history.record(t, [crate::game::trace::Target::standing(1, x, 1.5)].into_iter());
+        history.record(
+            t,
+            [crate::game::trace::Target::standing(1, x, 1.5)].into_iter(),
+        );
     }
     // A second back is still there...
     let mut targets = vec![crate::game::trace::Target::standing(1, 0.0, 1.5)];
@@ -158,5 +173,9 @@ fn history_keeps_about_a_second() {
     let mut targets = vec![crate::game::trace::Target::standing(1, 0.0, 1.5)];
     history.rewind(0.0, &mut targets);
     let frames = crate::server::history::HISTORY_FRAMES as f32;
-    assert!((targets[0].x - (200.0 - frames)).abs() < 0.01, "{}", targets[0].x);
+    assert!(
+        (targets[0].x - (200.0 - frames)).abs() < 0.01,
+        "{}",
+        targets[0].x
+    );
 }
