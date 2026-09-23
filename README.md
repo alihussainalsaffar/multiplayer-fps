@@ -1,171 +1,169 @@
-# multiplayer-fps
+# multiplayer-fps: Maze Wars, polished
 
 A multiplayer re-creation of [Maze Wars](https://en.wikipedia.org/wiki/Maze_War)
-(1974): first-person maze combat against other players rendered as the classic
-floating eyeballs. Written in Rust with a client-server architecture over
-**UDP** and a real-time **3D renderer** built on
+(1974), taken well past the original: first-person combat in 3D mazes and
+arenas, over a client-server **UDP** protocol, in Rust with
 [macroquad](https://github.com/not-fl3/macroquad).
 
-## Run
+> This is the `polished` branch. `main` holds the audit submission: the
+> subject's requirements and bonuses with the classic floating eyeballs.
+> Everything below builds on it. See [HOW_TO_RUN.md](HOW_TO_RUN.md) for a
+> step-by-step start.
+
+## Quick start
 
 ```console
-# terminal 1 - the server (level 1..3, default port 34254)
-cargo run --bin server -- --level 2
+cargo build --release
 
-# terminal 2..n - one per player (also plain `cargo run`)
-cargo run --bin client
+# terminal 1: a server with 5 bots on a generated arena
+cargo run --release --bin server -- --arena medium --bots 5
+
+# terminal 2..n: one per player
+cargo run --release --bin client
 Enter IP Address: 127.0.0.1
 Enter Name: alice
-Save this server as (alias, blank to skip): home
-Starting...
 ```
 
-The server binds `0.0.0.0`, so clients on other machines connect with the
-server's LAN IP (`cargo run --bin client` then `192.168.1.20`). It accepts up
-to 16 simultaneous players.
+Or run `cargo run --release --bin client -- --gui` for the menus: **Online** (a
+login screen that also finds games on your network), **Practice** (starts a
+local server with bots for you), **Settings** and **Quit**.
 
-Want opponents without other people? Give the server bots:
+## What is in the game
+
+**Combat**
+- Five weapons with their own feel. Picking one up adds it to your arsenal.
+
+  | Weapon | Damage | Notes |
+  |---|---|---|
+  | Pistol | 22 | Semi-automatic, never runs dry, headshots do double damage |
+  | SMG | 10 per bullet | Fully automatic, with slight spread |
+  | Shotgun | 10 pellets × 8 | Spread; deadly up close |
+  | Railgun | 80 | Instant beam that goes through everyone in its line |
+  | Rocket launcher | 90 direct, up to 75 splash | A real projectile; splashes and hurts you too if you're close |
+
+- **Frag grenades** (G / LT). They arc, bounce off walls and go off after 2.4 s. You carry up to 4, and ammo pickups give one more.
+- **Jump, crouch and prone.** Crouching moves at 55% speed and prone at 28%; both make you a smaller target. The camera eases between heights, and other players visibly crouch, crawl and jump.
+- Health, mega health (overheal to 150) and armour (absorbs two thirds of damage), weapon and ammo pickups, and spawn protection.
+- **Modes**:
+  - Deathmatch
+  - Team Deathmatch
+  - Last Man Standing (in rounds)
+
+  Each mode has a frag limit and a time limit, a warmup countdown and a results screen.
+
+**The world**
+- Themed 3D levels: **facility**, **dungeon**, **neon**, and **classic** (the 1974 green vector look, also on F1 at any time). Each theme has its own textures, fog, lights and props.
+- Humanoid characters in 18 skins (or the classic eyeball), animated for walking, aiming, crouching, going prone, crawling, jumping and dying. A 3D weapon is shown in first person, with bob, sway, recoil, reload and raise animations.
+- Visible shots:
+  - pistol and SMG: tracers
+  - shotgun: pellet sprays
+  - railgun: beams
+  - rockets: flame trails
+  - grenades: tumbling, with a blinking fuse
+  - explosions: fireballs, shockwaves and camera shake
+
+  Every shot leaves a **mark on the wall**: bullet holes, rail burns or blast scorches.
+- **Maps**: three generated maze levels, generated **symmetric arenas** (`--arena`), and three hand-made maps (`mazes/reactor.map`, `crypt.map`, `grid.map`). There is also a full map editor.
+
+**Feedback**
+- HUD:
+  - health, armour and ammo, with the grenade count and your current stance
+  - weapon bar, minimap and kill feed
+  - hit markers, damage numbers and damage-direction arrows
+  - scoreboard, death screen (who killed you, and with what) and chat
+- **Medals** with an **announcer**: First Blood, Double/Triple/Multi Kill, Killing Spree, Rampage, Unstoppable, Godlike, Humiliation, Headshot. You also hear the countdown, "Fight!" and the result.
+- An **end-of-match summary**: frag ratio, accuracy per weapon, best streak and medals. Lifetime stats are kept in `~/.maze-wars/stats.txt`.
+- Positional sound with occlusion, music, and a **network graph** (F3) showing ping, packet loss, jitter and frame times.
+
+**Controls, fully configurable**
+- Keyboard and mouse, or a **gamepad** (XInput on Windows, native on macOS).
+- **Every action can be rebound**: two keys each, plus a pad button.
+- Hold or toggle crouch. Stick deadzones, response curve and sensitivity are adjustable, and you can swap the sticks.
+- Aim assist (off/low/high, sticks only), vibration, and four quick-chat lines.
+- All menus work with mouse, keyboard or pad.
+
+| Action | Keyboard / mouse | Gamepad |
+|---|---|---|
+| Move / look | WASD + mouse (arrows turn) | left / right stick |
+| Fire | left mouse button | RT |
+| Jump | Space | A |
+| Crouch / prone | C or Left Ctrl / Z | B: tap to crouch, hold to go prone |
+| Grenade | G or middle mouse | LT |
+| Reload | R | X |
+| Weapons | 1–5, mouse wheel, Q = last | RB / LB, Y = last |
+| Scoreboard / chat | Tab / T or Enter (`/t ` = team) | View |
+| Quick chat | F5–F8 | D-pad |
+| Vector look / FPS and graph | F1 / F3 | |
+| Pause menu | Esc | Start |
+
+**Networking**
+- The server is authoritative. It runs the simulation at 60 Hz and sends snapshots 30 times a second.
+- Client-side **prediction** keeps your own movement, firing and ammo instant. Other players are **interpolated** 100 ms behind, so they move smoothly.
+- **Lag compensation**: the server judges each shot against what the shooter saw, rewinding up to 200 ms.
+- **Stance-aware hitboxes**, with a head sphere that follows crouch and prone.
+- Important events (kills, hits, pickups, chat) are repeated in every snapshot for half a second, so packet loss never loses them.
+- **LAN browser**: the login screen lists servers on your network.
+- **Bad-network simulator** for testing: `client --sim-lag 80 --sim-jitter 20 --sim-loss 5`.
+- A steady **120 fps** cap by default (60–240 or uncapped in Settings, or vsync). In release builds the renderer runs at thousands of fps, so the cap is the limit.
+
+## Server options
+
+```text
+--mode dm|tdm|lms          --bots 0..15      --bot-skill easy|normal|hard
+--level 1..3               --arena small|medium|large [--seed N]
+--maze FILE                --theme classic|facility|dungeon|neon
+--frag-limit N             --time-limit MIN  --port PORT
+```
+
+Bots move, crouch, jump, pick weapons for the range and throw grenades. They
+can't see through walls, and they steer around each other.
+
+## Client options
+
+```text
+--gui            menus and the graphical login (with LAN browser)
+--skin 0..18     0 = the classic floating eyeball
+--classic        start in the 1974 vector look
+--autoplay       the client plays itself (demo and end-to-end testing)
+--sim-lag MS  --sim-jitter MS  --sim-loss PCT
+```
+
+Settings, including key bindings, are saved to `~/.maze-wars/settings.txt`, a
+plain text file you can edit. Saved servers are kept in `~/.maze-wars/hosts.tsv`.
+
+## Map editor
 
 ```console
-cargo run --bin server -- --level 2 --bots 5
+cargo run --release --bin editor -- mazes/custom.map
+cargo run --release --bin server -- --maze mazes/custom.map
 ```
 
-For smooth play, build with optimisations: `cargo run --release --bin client`.
+- **Draw the maze:** paint walls and floor.
+- **Place items:** spawns, pickups (health, mega, armor, ammo and each weapon) and props.
+- **Change the look:** switch themes.
+- **Generate:** an arena or a graded level. It can also decorate with props, or place spawns and pickups automatically.
+- **Save:** saving is refused unless every open cell is reachable and every item stands on open floor. The server applies the same rule when it loads a map.
 
-## Controls
+`--help` lists every key.
 
-| Key | Action |
-| --- | ------ |
-| `W` / `S` (or `↑` / `↓`) | move forward / backward |
-| `A` / `D` | strafe |
-| mouse (or `←` / `→`) | look around |
-| `Space` or left click | shoot the player under the crosshair |
-| `Tab` | scoreboard |
-| `Esc` or `M` | release / recapture the mouse |
+## Protocol (version 3)
 
-Three hits eliminate a player: they respawn elsewhere and the shooter scores
-a frag.
-
-## User interface
-
-- **Minimap** (top left): the whole maze, your position and heading in green
-  with your field of view drawn as a cone, everyone else in red.
-- **First-person view**: real 3D geometry through a perspective camera. The
-  maze is built once into three meshes (walls, floor, ceiling) with the faces
-  between two wall cells culled at build time, so a level is three draw calls
-  no matter how big it is. The depth buffer sorts everything, so a wall hides
-  part of an opponent for free.
-- **Opponents are humanoid 3D models** (Kenney's CC0 blocky character) that
-  turn to face the way that player is heading, so you can tell at a glance
-  whether one has seen you. Their name and health float above them.
-- **The weapon** is a CC0 blaster model placed in front of the camera each
-  frame, with walk bob and recoil. It sits closer to the eye than collision
-  allows a wall to get, so it never pokes through one.
-- **Shots are visible.** Every trigger pull spawns a tracer that travels at 34
-  tiles/s and bursts where it lands. The server broadcasts each shot, so you
-  see other players' fire and hear it, quieter the further away it was — not
-  just your own. Damage itself is still resolved instantly and server-side;
-  the tracer is what everyone watches.
-- **Aiming** is a real cone test against the opponent's sphere, backed by a
-  line-of-sight check: the crosshair has to actually be on them.
-- **Minimap and HUD stay 2D** on purpose: they are instruments, not part of
-  the world, and they are drawn after the 3D pass with the depth test off.
-- **FPS counter** (top right) — vsync is switched off on purpose so the number
-  is the renderer's real throughput, not the monitor's refresh rate. It turns
-  orange if it ever drops below 50.
-- **HUD**: health bar, score, players online, and hit/frag/elimination
-  feedback. Getting shot flashes the screen red.
-- **Sound**: shooting, taking a hit, elimination and footsteps.
-
-## Levels
-
-`--level 1|2|3` picks the maze. Levels are **generated algorithmically**
-(bonus): a recursive-backtracker maze on a 13/17/23-sized grid. Difficulty
-rises with the level — level 1 is small and heavily braided (60% of dead
-ends opened into loops), level 3 is large and a *perfect* maze where every
-dead end stays. `cargo test` proves the dead-end count strictly increases.
-
-`--maze <file>` loads a hand-made maze instead (see the editor below).
-
-## Bonus features
-
-All four bonuses listed in the subject are implemented.
-
-### Algorithmic level generation
-
-See [Levels](#levels) above: nothing is hand-placed, and a fixed seed per
-level means the server and every client agree on the same maze.
-
-### AI opponents
-
-`--bots N` seats up to 15 bots. Each one patrols the maze along a BFS path to
-a random open cell, and switches to hunting when a player comes within 8 tiles
-**with a clear line of sight** — a bot cannot see through walls. It turns to
-face its target, fires on a cooldown, and moves at 2.4 tiles/s against your
-3.2, so you can always outrun one. Bots are ordinary players as far as the
-protocol is concerned: the client needs no special case for them.
-
-### Maze editor
-
-```console
-cargo run --bin editor -- mazes/custom.maze
-cargo run --bin server -- --maze mazes/custom.maze
-```
-
-Paint floor with the left button and walls with the right, drag to draw.
-`G`/`1`/`2`/`3` generate a level into the canvas, `C` clears, `F` fills,
-`+`/`-` resize, `S` saves, `L` reloads. The status bar re-checks validity on
-every frame and **saving is refused while any open area is unreachable** —
-the same rule the server applies when it loads the file, so you cannot ship a
-maze that strands a player in a sealed room. `mazes/arena.maze` is a ready-made
-17x17 deathmatch arena.
-
-### Connection history with aliases
-
-Every successful login can be saved under a short alias, in
-`~/.maze-wars/hosts.tsv`. Next time, type the alias (or its number) instead of
-the address:
-
-```console
-Saved servers (type the number or the alias):
-  1) home         127.0.0.1:34254
-  2) lan          192.168.1.20:34254
-Enter IP Address: lan
-```
-
-### Graphical login (extra)
-
-`cargo run --bin client -- --gui` replaces the console prompts with a login
-screen: address, alias and name fields, the saved-server list with per-row
-delete, `Tab` to move between fields, `Enter` to connect, `1`-`9` to pick a
-saved server. A failed connection returns to the screen instead of exiting.
-
-## Protocol
-
-One plain-text message per UDP datagram:
+One plain-text message per UDP datagram, readable in any packet capture.
 
 | Direction | Message | Meaning |
-| --------- | ------- | ------- |
-| C -> S | `JOIN name` | ask to join (server answers `WELCOME id level maze` or `FULL`) |
-| C -> S | `POS x y angle` | movement update, 20/s (wall positions rejected) |
-| C -> S | `SHOOT victim` | fired; `0` means at nothing. Hits validated server-side (range, line of sight, self-shots) |
-| C -> S | `BYE` | leave |
-| S -> C | `WELCOME id level maze` | accepted, here is the whole maze |
-| S -> C | `STATE id:name:x:y:angle:health:score;...` | world broadcast, 20/s |
-| S -> C | `FIRE shooter` | somebody fired, so every client can draw the tracer |
-| S -> C | `FULL` | no free slot |
+|---|---|---|
+| C→S | `JOIN name skin` | Ask to join |
+| C→S | `POS seq x y yaw pitch stance lift` | Where I am, 30/s. The server drops stale sequence numbers, walls, speeds that are too fast, and moves into other players. |
+| C→S | `FIRE yaw pitch view` | Trigger pulled. `view` = the server time my screen showed, for lag compensation. |
+| C→S | `THROW yaw pitch` | Frag grenade |
+| C→S | `SWITCH w`, `RELOAD`, `CHAT team text`, `PING stamp rtt`, `DISCOVER`, `BYE` | |
+| S→C | `WELCOME protocol id mode <map>` | Accepted, with the whole map (grid, theme, spawns, pickups, props) |
+| S→C | `SNAP seq ms phase time scores players pickups projectiles events` | World state, 30/s |
+| S→C | `SHOT shooter weapon seed x y z yaw pitch` | For drawing; pellets are rebuilt from the seed |
+| S→C | `PONG`, `INFO`, `FULL`, `REFUSED reason` | |
 
-The server never trusts the client: a `POS` inside a wall is dropped, and a
-`SHOOT` is only honoured after the server checks the range, the **line of
-sight** (no shooting through walls, whatever the client claims) and that the
-shooter is not the victim. Damage, scoring and respawning are the server's
-decisions alone.
-
-Clients that stay silent for 5 seconds are dropped. The `WELCOME` handshake
-is retried up to ten times, so a lost datagram does not break joining — the
-one place where UDP's unreliability had to be handled explicitly. A lost
-`POS` or `STATE` needs no handling at all: the next one, 50 ms later,
-supersedes it.
+The client never decides anything. `FIRE` carries an aim, never a victim: the
+server traces the shot itself.
 
 ## Tests
 
@@ -173,69 +171,36 @@ supersedes it.
 cargo test
 ```
 
-- **Maze**: every level fully connected, borders sealed, deterministic
-  generation, encode/decode round-trip, difficulty strictly increasing.
-- **Protocol**: encode/decode round-trips and junk rejection.
-- **Bots**: line of sight blocked by walls and clear down corridors, a
-  patrolling bot never ends a tick inside a wall, bots never shoot themselves,
-  BFS reaches its target.
-- **Hosts**: save/load round-trip, alias resolution, default port, history cap,
-  corrupt lines skipped.
-- **Assets**: the wall texture tiles seamlessly, the eyeball texture is
-  seamless around the sphere and its iris is centred, generation is
-  deterministic.
-- **OBJ loader**: all four face reference forms, negative indices, n-gon
-  triangulation, material colours, vertex de-duplication, and a bad index
-  reported as an error rather than a panic.
-- **Geometry**: faces between two wall cells are culled, a lone wall block
-  emits exactly four faces, every mesh index is in range, no mesh can overflow
-  the 16-bit index limit at any level size, and transforms tint and translate
-  as expected.
-- **Network** (`tests/network.rs`): starts the real server binary and drives it
-  over real UDP sockets — **12 clients connected at once** (the subject asks
-  for 10), a 17th turned away with `FULL`, a leaving client dropped, movement
-  broadcast while wall positions are rejected, and a repeated `JOIN` answered
-  with the same id instead of taking a second slot.
+431 tests:
+- **Server:** combat, rockets, grenades, lag compensation, pickups, spawns, match flow, bots and movement validation.
+- **Protocol:** round-trips, hostile input, and a fuzz test.
+- **Client core:** prediction, interpolation, the network simulator and the loss meter, the LAN scanner, and the autopilot.
+- **Input:** bindings, sticks, stance and aim assist.
+- **Other:** HUD, effects, renderer geometry, rig poses against the hitboxes, maps and arenas, the editor, and assets.
+
+`tests/network.rs` starts the real server and drives it over UDP, including
+**12 clients at once**.
 
 ## Layout
 
 ```
-src/
-  lib.rs        shared modules
-  maze.rs       generation, validation, save/load
-  protocol.rs   the UDP messages
-  bot.rs        AI opponents (pathing, line of sight, aiming)
-  mesh3d.rs     the 3D geometry: maze meshes and the generated fallbacks
-  obj.rs        a Wavefront OBJ/MTL loader, written here rather than pulled in
-  hosts.rs      server history with aliases
-  launcher.rs   the graphical login screen
-  assets.rs     procedurally generated textures, and the sound effects
-  bin/server.rs the authoritative game server
-  bin/client.rs the renderer and the player
-  bin/editor.rs the maze editor
-assets/         generated WAV sound effects + the script that makes them
-assets/models/  the downloaded CC0 models, with CREDITS.md
-mazes/          hand-made mazes
-tests/network.rs end-to-end UDP tests
+src/game/      shared rules: weapons, movement, traces and hitboxes, grenades, maps, arenas
+src/server/    the authoritative world (combat, projectiles, history, pickups, bots, match flow)
+src/client/    net, interp, local (prediction), input/, menu/, render/, effects/, hud/,
+               audio, announcer, stats, lan, autopilot, session
+src/protocol.rs  the wire format
+src/rig.rs     humanoid animation
+src/bin/       client, server, editor
+assets/        models, textures, sounds, music, fonts (all credited)
+mazes/         hand-made maps and their previews
+examples/      render, HUD, input and rig previews, and screenshots
 ```
 
-## Assets
+## Assets and credits
 
-The character, weapon and projectile models in `assets/models/` are
-third-party art by [Kenney](https://kenney.nl), released under **CC0 1.0
-Universal** (public domain). `assets/models/CREDITS.md` records, for each file,
-the pack it came from, the exact download URL, the author, the licence, and
-what was changed. CC0 does not require attribution; it is given anyway.
-
-They are loaded by `src/obj.rs`, a Wavefront OBJ/MTL parser written for this
-project — macroquad has no model loader and adding a crate for one was not
-worth it for a format this simple.
-
-Everything else is generated rather than downloaded: the wall, floor, ceiling
-and eyeball textures are built pixel by pixel at startup, the maze geometry and
-the fallback models are built vertex by vertex in `src/mesh3d.rs`, and the four
-sound effects are synthesised by `assets/make_sounds.py`.
-
-If `assets/models/` is missing the game still runs — it falls back to the
-generated models, so a bare checkout is never broken by a missing asset. Run
-the client from the repository root so the relative paths resolve.
+All third-party media is free-licensed. Most of it is CC0 (Kenney,
+ambientCG, OpenGameArt). Three gunshots and the kill-streak announcer lines are
+CC-BY 3.0, and the fonts are under the SIL Open Font License. Every file's
+source, author, licence and changes are recorded in `assets/models/CREDITS.md`
+and `assets/CREDITS-media.md`. Run the client from the repository root so the
+asset paths resolve. Missing assets fall back to generated ones.
