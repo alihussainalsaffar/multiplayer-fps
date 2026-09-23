@@ -105,7 +105,7 @@ pub struct World {
     /// One batch per prop texture.
     pub props: Vec<Batch>,
     /// Neon theme's emissive edge strips (glow material).
-    pub trims: Option<Mesh>,
+    pub trims: Option<Batch>,
     pub prop_lights: Vec<PropLight>,
     /// The 1974 view: every visible edge of the maze, merged into long runs.
     pub edges: Vec<(Vec3, Vec3)>,
@@ -183,11 +183,7 @@ impl World {
             }
         }
 
-        let trims = (map.theme == Theme::Neon).then(|| {
-            let mut mesh = trim_mesh(maze);
-            mesh.texture = lib.texture_of(lib.atlas);
-            mesh
-        });
+        let trims = (map.theme == Theme::Neon).then(|| trim_mesh(maze, lib.texture_of(lib.atlas)));
 
         World {
             walls,
@@ -263,17 +259,16 @@ fn wall_faces(maze: &Maze) -> Vec<Face> {
 
 /// Glowing strips along the foot and the top of every wall: a hot thin core
 /// and a soft halo bleeding up (or down) the wall.
-fn trim_mesh(maze: &Maze) -> Mesh {
-    let mut mesh = Mesh {
-        vertices: Vec::new(),
-        indices: Vec::new(),
-        texture: None,
-    };
+/// Built as a chunked batch: five quads a face would overflow one u16 mesh
+/// on the largest editor maps.
+fn trim_mesh(maze: &Maze, texture: Option<Texture2D>) -> Batch {
+    let mut batch = Batch::new(texture);
     let uv = Sprite::Solid.uv();
     let foot = [0.15, 0.95, 1.0];
     let crown = [1.0, 0.2, 0.85];
     let normal = Vec4::ZERO;
     for face in wall_faces(maze) {
+        let mesh = batch.room(20, 30);
         let off = face.normal * 0.004;
         let (a, b) = (face.a + off, face.b + off);
         let up = |p: Vec3, h: f32| p + Vec3::Y * h;
@@ -296,24 +291,18 @@ fn trim_mesh(maze: &Maze) -> Mesh {
                 .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         };
         let rgba_of = |c: [f32; 3], a: f32| [c[0], c[1], c[2], a];
-        band(&mut mesh, 0.0, 0.03, rgba_of(foot, 1.0), rgba_of(foot, 1.0));
-        band(
-            &mut mesh,
-            0.03,
-            0.22,
-            rgba_of(foot, 0.35),
-            rgba_of(foot, 0.0),
-        );
+        band(mesh, 0.0, 0.03, rgba_of(foot, 1.0), rgba_of(foot, 1.0));
+        band(mesh, 0.03, 0.22, rgba_of(foot, 0.35), rgba_of(foot, 0.0));
         let top = WALL_HEIGHT;
         band(
-            &mut mesh,
+            mesh,
             top - 0.025,
             top,
             rgba_of(crown, 1.0),
             rgba_of(crown, 1.0),
         );
         band(
-            &mut mesh,
+            mesh,
             top - 0.16,
             top - 0.025,
             rgba_of(crown, 0.0),
@@ -335,7 +324,7 @@ fn trim_mesh(maze: &Maze) -> Mesh {
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    mesh
+    batch
 }
 
 /// Every edge the 1974 view outlines: the top and bottom of each wall run,
@@ -518,6 +507,21 @@ mod tests {
         let near = line_width(2.0, 1.0, 1.0, 768.0);
         let far = line_width(2.0, 10.0, 1.0, 768.0);
         assert!((far / near - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn neon_trims_stay_under_the_index_limit_on_the_largest_maps() {
+        // A 41x41 checkerboard: the most wall faces an editor map can have.
+        let mut maze = Maze::solid(41, 41);
+        for y in 0..41 {
+            for x in 0..41 {
+                maze.set_wall(x, y, (x + y) % 2 == 0);
+            }
+        }
+        let trims = trim_mesh(&maze, None);
+        assert_eq!(trims.vertex_count(), wall_faces(&maze).len() * 20);
+        assert!(trims.chunk_count() >= 2, "a map this busy should split");
+        assert!(trims.largest_chunk() <= super::super::batch::CHUNK_VERTICES);
     }
 
     #[test]

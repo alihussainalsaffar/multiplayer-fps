@@ -3,23 +3,30 @@
 //! `model` holds everything that ages (pure, tested), `style` the palette,
 //! type scale and drawn icons, and the drawing is split by screen region:
 //! `combat` (the crosshair area), `panels` (the corners and edges),
-//! `overlays` (full-screen states) and `minimap`.
+//! `status` (grenades, stance, net graph), `medals` (the medal banner),
+//! `overlays` (full-screen states), `summary` (the personal end-of-match
+//! panel) and `minimap`.
 
 mod combat;
+mod medals;
 mod minimap;
 pub mod model;
 mod overlays;
 mod panels;
+mod status;
 pub mod style;
+mod summary;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use macroquad::prelude::*;
 
 use crate::client::settings::Settings;
 use crate::client::state::{ClientState, FxEvent};
+use crate::client::stats::Medal;
 use crate::game::{MatchPhase, PickupKind, Team, Weapon};
 
+pub use model::MatchSummary;
 use model::*;
 use style::*;
 
@@ -38,6 +45,8 @@ struct ChatLine {
     name: String,
     team: Team,
     mine: bool,
+    /// Sent to the team only ("(team) " stripped from `text`).
+    team_only: bool,
     text: String,
 }
 
@@ -47,6 +56,7 @@ struct DeathInfo {
     killer_name: String,
     weapon: Weapon,
     headshot: bool,
+    grenade: bool,
     kind: FeedKind,
 }
 
@@ -88,6 +98,21 @@ pub struct Hud {
     /// Trailing "damage taken" segment on the health bar: (value, frame time).
     /// Held in a Cell because `draw` takes `&self` by contract.
     ghost: Cell<(f32, f32)>,
+    /// Medal banners waiting their turn, and every medal this match.
+    medals: MedalQueue,
+    medal_tally: MedalTally,
+    /// This player's numbers for the results screen, from `set_stats`.
+    summary: Option<MatchSummary>,
+    /// The match is over: medals still count but no longer pop up.
+    match_over: bool,
+    /// Grenade count last drawn, when it last changed, and whether it rose.
+    grenade_seen: Cell<(u8, f32, bool)>,
+    /// Ping and frame history, sampled every frame in `draw`.
+    net: RefCell<NetGraph>,
+    /// The small top-right panel with ping, loss, FPS and snapshot health.
+    pub show_net_graph: bool,
+    /// What the grenade counter's key cap says.
+    pub throw_key: String,
 }
 
 impl Hud {
@@ -111,7 +136,29 @@ impl Hud {
             dry_flash: 0.0,
             switch_age: 10.0,
             ghost: Cell::new((100.0, 0.0)),
+            medals: MedalQueue::default(),
+            medal_tally: MedalTally::default(),
+            summary: None,
+            match_over: false,
+            grenade_seen: Cell::new((u8::MAX, f32::NEG_INFINITY, false)),
+            net: RefCell::new(NetGraph::default()),
+            show_net_graph: false,
+            throw_key: "G".to_string(),
         }
+    }
+
+    /// Queue a medal banner (and count it for the results screen).
+    pub fn medal(&mut self, medal: Medal) {
+        self.medal_tally.add(medal);
+        if !self.match_over {
+            self.medals.push(medal);
+        }
+    }
+
+    /// This player's match numbers for the results screen. Cheap: call it
+    /// every frame while the match is over, or once when it ends.
+    pub fn set_stats(&mut self, summary: MatchSummary) {
+        self.summary = Some(summary);
     }
 
     /// Which of the two font files loaded (hud, ui); the preview reports it.
@@ -140,6 +187,7 @@ impl Hud {
                 victim,
                 weapon,
                 headshot,
+                grenade,
             } => {
                 let team_of = |id: u32| state.player(id).map(|p| p.team).unwrap_or(Team::None);
                 let kind = FeedEntry::classify(*killer, *victim);
@@ -151,6 +199,7 @@ impl Hud {
                     victim_team: team_of(*victim),
                     weapon: *weapon,
                     headshot: *headshot,
+                    grenade: *grenade,
                     by_me: *killer == me && *victim != me,
                     on_me: *victim == me,
                     widths: Cell::new((0, 0.0, 0.0)),
@@ -161,6 +210,7 @@ impl Hud {
                         killer_name: state.name_of(*killer),
                         weapon: *weapon,
                         headshot: *headshot,
+                        grenade: *grenade,
                         kind,
                     });
                     self.arrows.clear();
@@ -182,10 +232,12 @@ impl Hud {
             }
             FxEvent::Chat { player, text } => {
                 let snap = state.player(*player);
+                let (team_only, text) = team_chat(text);
                 self.chat.push(ChatLine {
                     name: state.name_of(*player),
                     team: snap.map(|p| p.team).unwrap_or(Team::None),
                     mine: *player == me,
+                    team_only,
                     text: text.chars().filter(|c| !c.is_control()).take(120).collect(),
                 });
             }
@@ -209,8 +261,18 @@ impl Hud {
                     // The end screen carries itself; a banner would sit on it.
                     MatchPhase::Ended => None,
                 };
-                if *phase == MatchPhase::Live {
-                    self.feed.clear();
+                self.match_over = *phase == MatchPhase::Ended;
+                match phase {
+                    MatchPhase::Live => {
+                        self.feed.clear();
+                        // A fresh match: the last one's medals and numbers go.
+                        self.medals.clear();
+                        self.medal_tally.clear();
+                        self.summary = None;
+                    }
+                    // Banners still waiting would pop up on the next match.
+                    MatchPhase::Ended => self.medals.clear(),
+                    MatchPhase::Warmup => {}
                 }
             }
             _ => {}
@@ -226,6 +288,7 @@ impl Hud {
         self.chat.tick(dt);
         self.notices.tick(dt);
         self.toasts.tick(dt);
+        self.medals.tick(dt);
         self.hurt_flash = (self.hurt_flash - dt * 2.2).max(0.0);
         self.dry_flash = (self.dry_flash - dt * 3.0).max(0.0);
         self.switch_age += dt;
@@ -250,13 +313,17 @@ impl Hud {
         let ended = state.phase == MatchPhase::Ended;
         let alive = state.me.alive;
         let dead_screen = !alive && !ended && state.my_snap.is_some();
+        // Sampled whether shown or not, so turning the graph on shows history.
+        self.net.borrow_mut().sample(state.time, state.ping_ms, state.stalled);
 
         // Screen-edge washes first, under everything else.
         self.draw_washes(&ui, state);
 
         self.minimap.draw(&ui, state, settings);
         self.draw_match_info(&ui, state);
-        self.draw_stats(&ui, state, settings);
+        if !self.show_net_graph {
+            self.draw_stats(&ui, state, settings);
+        }
         self.draw_feed(&ui, state);
 
         if alive && !ended {
@@ -265,7 +332,9 @@ impl Hud {
                 self.draw_combat(&ui, state, settings);
             }
             self.draw_vitals(&ui, state);
+            self.draw_stance(&ui, state);
             self.draw_ammo(&ui, state);
+            self.draw_grenades(&ui, state);
             self.draw_weapon_bar(&ui, state);
             self.draw_toasts(&ui);
         }
@@ -273,6 +342,7 @@ impl Hud {
             self.draw_death(&ui, state);
         }
         if !ended {
+            self.draw_medal(&ui, state.time);
             self.draw_banner(&ui, state);
         }
         if show_scores || ended {
@@ -281,6 +351,9 @@ impl Hud {
         self.draw_chat(&ui, state);
         if state.stalled {
             self.draw_stalled(&ui, state);
+        }
+        if self.show_net_graph {
+            self.draw_net_graph(&ui, state);
         }
     }
 }

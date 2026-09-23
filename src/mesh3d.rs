@@ -810,6 +810,34 @@ mod tests {
     }
 
     #[test]
+    fn maze_faces_carry_their_outward_normals() {
+        let mut maze = open_grid(5, 5);
+        maze.set_wall(2, 2, true);
+        let centre = vec3(2.5, 0.5, 2.5);
+        for v in &wall_mesh(&maze).vertices {
+            let n = v.normal.truncate();
+            assert!((n.length() - 1.0).abs() < 1e-5, "unit normal");
+            assert!(n.dot(v.position - centre) > 0.0, "points out of the wall");
+        }
+        assert!(floor_mesh(&maze).vertices.iter().all(|v| v.normal.y > 0.99));
+        assert!(ceiling_mesh(&maze).vertices.iter().all(|v| v.normal.y < -0.99));
+    }
+
+    #[test]
+    fn append_to_turns_normals_and_keeps_w() {
+        let mut model = Model::new();
+        let mut v = Vertex::new(0.0, 0.0, 0.0, 0.0, 0.0, WHITE);
+        v.normal = vec4(0.0, 0.0, -1.0, 1.0);
+        model.vertices.push(v);
+        let mut mesh = mesh_with_capacity(1);
+        // A quarter turn about Y takes -Z to -X.
+        model.append_to(&mut mesh, Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), WHITE);
+        let n = mesh.vertices[0].normal;
+        assert!((n.truncate() - Vec3::NEG_X).length() < 1e-5, "{n}");
+        assert_eq!(n.w, 1.0, "w is user data and passes through");
+    }
+
+    #[test]
     fn sphere_vertices_sit_on_the_unit_sphere() {
         let sphere = sphere_model(12, 18);
         for vertex in &sphere.vertices {

@@ -28,8 +28,9 @@ use crate::client::settings::Settings;
 use crate::client::state::ClientState;
 use crate::game::weapons::aim_dir;
 use crate::game::{Map, Theme};
+use crate::protocol::ProjectileKind;
 
-use actors::Bodies;
+use actors::{Bodies, Tumbles};
 use batch::{billboard, rgba, ribbon, Batch};
 use library::{Library, Sprite};
 use shader::{Atmosphere, Materials, PointLight, MAX_LIGHTS};
@@ -93,6 +94,7 @@ pub struct Renderer {
     materials: Option<Materials>,
     batches: Batches,
     bodies: Bodies,
+    tumbles: Tumbles,
     wire_eye: Vec<(Vec3, Vec3)>,
     /// Light candidates this frame, reused.
     lights: Vec<(f32, PointLight)>,
@@ -133,6 +135,7 @@ impl Renderer {
             materials: Materials::load(),
             batches,
             bodies: Bodies::default(),
+            tumbles: Tumbles::default(),
             wire_eye: world::wire_eye(),
             lights: Vec::with_capacity(64),
             chosen: Vec::with_capacity(MAX_LIGHTS),
@@ -247,7 +250,7 @@ impl Renderer {
             &self.wire_eye,
         );
         actors::pickups(b, &view, state, &self.lib);
-        actors::rockets(b, &view, state, &self.lib);
+        actors::rockets(b, &view, state, &self.lib, &mut self.tumbles);
         if !classic && me.alive {
             self.viewmodel(state, eye, yaw, pitch, &view);
         }
@@ -302,7 +305,7 @@ impl Renderer {
         }
         if !classic {
             if let Some(trims) = &self.world.trims {
-                draw_mesh(trims);
+                trims.draw();
             }
         }
         self.batches.glow.draw();
@@ -423,7 +426,11 @@ impl Renderer {
                 },
             );
         }
-        for r in &state.rockets {
+        for r in state
+            .rockets
+            .iter()
+            .filter(|r| r.kind == ProjectileKind::Rocket)
+        {
             let flicker = 0.85 + 0.15 * (t * 50.0 + r.id as f32).sin();
             offer(
                 &mut self.lights,

@@ -29,6 +29,9 @@ pub struct Autopilot {
     /// Alternate trigger frames so semi-automatic weapons see a fresh press.
     trigger_up: bool,
     switch_in: f32,
+    /// Countdowns to the next grenade and the next jump.
+    grenade_in: f32,
+    jump_in: f32,
 }
 
 impl Default for Autopilot {
@@ -45,6 +48,8 @@ impl Autopilot {
             rethink_in: 0.0,
             trigger_up: false,
             switch_in: 6.0,
+            grenade_in: 4.0,
+            jump_in: 3.0,
         }
     }
 
@@ -54,6 +59,8 @@ impl Autopilot {
             return intent;
         }
         let me = vec2(state.me.x, state.me.y);
+        self.grenade_in -= dt;
+        self.jump_in -= dt;
 
         // The nearest living enemy we can actually see (never a teammate).
         let my_team = state.my_snap.as_ref().map(|m| m.team);
@@ -84,6 +91,13 @@ impl Autopilot {
             // weapon for the range the way a player would.
             intent.strafe = if (state.time * 0.8).sin() > 0.0 { 1.0 } else { -1.0 };
             let distance = offset.length();
+            // Crouch to steady long shots now and then; lob a grenade at a
+            // middle distance when one is ready.
+            intent.crouch = distance > 7.0 && (state.time * 0.3).sin() > 0.3;
+            if (3.0..9.0).contains(&distance) && self.grenade_in <= 0.0 && state.me.grenades > 0 {
+                intent.throw_grenade = true;
+                self.grenade_in = self.rng.range(8.0, 14.0);
+            }
             intent.select = best_weapon(state, distance).filter(|w| *w != state.me.weapon);
         } else {
             // Wander: walk forward, turning away from walls and now and then
@@ -102,6 +116,11 @@ impl Autopilot {
             intent.turn = step_angle(state.me.yaw, self.heading, TURN_RATE * 0.6 * dt);
             intent.look_up = (-state.me.pitch).clamp(-dt, dt);
             intent.forward = if ahead < 0.5 { 0.0 } else { 1.0 };
+            // A hop now and then, like a bored player.
+            if self.jump_in <= 0.0 {
+                intent.jump = true;
+                self.jump_in = self.rng.range(2.5, 6.0);
+            }
 
             // Show off the arsenal between fights.
             self.switch_in -= dt;
@@ -178,6 +197,9 @@ mod tests {
             team: Team::None,
             flags: FLAG_ALIVE,
             ping: 0,
+            stance: crate::game::Stance::Stand,
+            lift: 0.0,
+            grenades: 2,
         }
     }
 

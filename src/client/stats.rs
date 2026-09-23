@@ -290,6 +290,7 @@ impl Stats {
                 victim,
                 weapon,
                 headshot,
+                ..
             } => self.kill(*killer, *victim, *weapon, *headshot, me, state.time),
             FxEvent::PhaseChanged { phase } => {
                 if *phase == MatchPhase::Live {
@@ -382,6 +383,7 @@ mod tests {
             victim,
             weapon,
             headshot,
+            grenade: false,
         }
     }
 

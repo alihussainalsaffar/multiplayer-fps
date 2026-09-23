@@ -5,22 +5,26 @@
 //!   cargo run --example hud_preview -- --shots examples/screenshots
 //!
 //! Keys: 1 play, 2 low health + reload, 3 dead, 4 scoreboard, 5 match over,
-//! 6 warmup, 7 chat. W next weapon, S stall, P spawn protection, F stats,
-//! A play the next sound, M music on/off, hold H for this list.
+//! 6 warmup, 7 chat, 8 medals + team chat + net graph, 9 legendary medal,
+//! jump and prone. W next weapon, S stall, P spawn protection, F stats,
+//! N net graph, A play the next sound, M music on/off, hold H for this list.
 //!
 //! `--shots DIR` walks every situation on a fixed clock, saves a PNG of each
-//! and exits, so screenshots are reproducible.
+//! and exits, so screenshots are reproducible. `--tag -720p` appends to each
+//! file name and `--only medal,netgraph` keeps the shots whose name contains
+//! any of the words.
 
 use std::time::Instant;
 
 use macroquad::prelude::*;
 use mfps::client::audio::{Audio, SoundSource, ALL_SFX};
-use mfps::client::hud::Hud;
+use mfps::client::hud::{Hud, MatchSummary};
 use mfps::client::settings::Settings;
 use mfps::client::state::{ClientState, FxEvent, RemotePlayer, RocketView};
+use mfps::client::stats::{Medal, Tally};
 use mfps::game::rng::Rng;
 use mfps::game::weapons::ALL_WEAPONS;
-use mfps::game::{GameMode, Map, MatchPhase, PickupKind, Team, Weapon};
+use mfps::game::{GameMode, Map, MatchPhase, PickupKind, Stance, Team, Weapon};
 use mfps::protocol::{PlayerSnap, Shot, FLAG_ALIVE, FLAG_BOT};
 use mfps::rig::AnimState;
 
@@ -76,6 +80,10 @@ struct Sim {
     weapon: Weapon,
     protected_toggle: bool,
     stalled: bool,
+    /// Medals earned this frame, for `Hud::medal`.
+    medals: Vec<Medal>,
+    /// The scene wants the net graph up.
+    net_graph: bool,
 }
 
 fn player(id: u32, tdm: bool) -> PlayerSnap {
@@ -106,6 +114,9 @@ fn player(id: u32, tdm: bool) -> PlayerSnap {
         },
         flags: FLAG_ALIVE | if bot { FLAG_BOT } else { 0 },
         ping: if bot { 0 } else { [0, 24, 61, 0, 118, 0, 37, 0][(id - 1) as usize] },
+        stance: mfps::game::Stance::Stand,
+        lift: 0.0,
+        grenades: 2,
     }
 }
 
@@ -151,6 +162,8 @@ impl Sim {
             weapon: Weapon::Smg,
             protected_toggle: false,
             stalled: false,
+            medals: Vec::new(),
+            net_graph: false,
         };
         sim.enter(scene);
         sim
@@ -173,6 +186,11 @@ impl Sim {
         s.me.reload = None;
         s.me.protected = false;
         s.me.respawn_in = 0.0;
+        s.me.stance = Stance::Stand;
+        s.me.lift = 0.0;
+        s.me.grenades = 2;
+        s.packet_loss = 0.0;
+        self.net_graph = false;
         let mut me = s.scoreboard[0].clone();
         me.health = 100;
         me.armor = 50;
@@ -210,8 +228,46 @@ impl Sim {
                 self.state.phase = MatchPhase::Warmup;
                 self.state.time_left = 8.0;
             }
+            8 => {
+                self.state.me.stance = Stance::Crouch;
+                self.state.packet_loss = 3.4;
+                self.net_graph = true;
+            }
+            9 => {
+                self.state.me.grenades = 0;
+                self.net_graph = true;
+                let snap = self.my_snap();
+                snap.weapon = Weapon::Railgun;
+                snap.mag = 3;
+                snap.reserve = 7;
+                self.state.me.weapon = Weapon::Railgun;
+                self.weapon = Weapon::Railgun;
+            }
             _ => {}
         }
+    }
+
+    /// What `Stats` would hold at the end of the preview's match.
+    fn summary(&self) -> MatchSummary {
+        let mut t = Tally {
+            kills: 14,
+            deaths: 7,
+            headshots: 4,
+            best_streak: 6,
+            ..Default::default()
+        };
+        for (w, fired, landed, kills) in [
+            (Weapon::Pistol, 12, 5, 1),
+            (Weapon::Smg, 240, 61, 7),
+            (Weapon::Shotgun, 18, 9, 3),
+            (Weapon::Railgun, 9, 5, 3),
+        ] {
+            let i = w.index() as usize;
+            t.fired[i] = fired;
+            t.landed[i] = landed;
+            t.weapon_kills[i] = kills;
+        }
+        MatchSummary::from_tally(&t)
     }
 
     fn remote_pos(&self, id: u32) -> Vec2 {
@@ -224,7 +280,13 @@ impl Sim {
             victim,
             weapon,
             headshot,
+            grenade: false,
         });
+    }
+
+    /// Crosses a scripted moment this frame?
+    fn at(&self, when: f32, dt: f32) -> bool {
+        self.t >= when && self.t - dt < when
     }
 
     /// Advance the script one frame and return what happened.
@@ -252,6 +314,7 @@ impl Sim {
             r.y = by + a.sin() * 0.3;
         }
         s.rockets = vec![RocketView {
+            kind: mfps::protocol::ProjectileKind::Rocket,
             id: 1,
             pos: vec3(s.me.x + 2.0 + (time * 2.0).sin() * 1.5, 0.6, s.me.y + 1.0),
             dir: vec3(1.0, 0.0, 0.0),
@@ -341,7 +404,69 @@ impl Sim {
                     let text = if self.state.mode.has_teams() { "Red team wins 41 to 37" } else { "Nova wins with 17 frags" };
                     fx.push(FxEvent::Announce { text: text.into() });
                 }
+                if first {
+                    // Earned over the match; they only count now it is over.
+                    let mut medals = vec![Medal::KillingSpree, Medal::DoubleKill, Medal::DoubleKill, Medal::FirstBlood];
+                    medals.extend([Medal::Headshot; 3]);
+                    if self.state.mode.has_teams() {
+                        medals.extend([Medal::Shutdown, Medal::Humiliation, Medal::TripleKill]);
+                    }
+                    self.medals = medals;
+                }
                 self.state.time_left = (15.0 - t).max(0.0);
+            }
+            8 => {
+                // Ping wanders, with one spike, so the net graph has a shape.
+                let spike = if (1.8..2.1).contains(&t) { 120.0 } else { 0.0 };
+                self.state.ping_ms = (44.0 + (t * 1.7).sin() * 9.0 + (t * 5.3).sin() * 4.0 + spike) as u32;
+                self.state.me.yaw = 0.2;
+                if self.at(2.0, dt) {
+                    for (player, text) in [
+                        (2, "gg, rail was filthy"),
+                        (5, "(team) rail is up in 10, north room"),
+                        (3, "(team) push mid with me"),
+                    ] {
+                        fx.push(FxEvent::Chat { player, text: text.into() });
+                    }
+                    self.kill(6, 3, Weapon::Shotgun, false, &mut fx);
+                }
+                if self.at(3.0, dt) {
+                    self.medals = vec![Medal::TripleKill, Medal::DoubleKill, Medal::FirstBlood, Medal::Humiliation, Medal::Headshot];
+                }
+                if self.at(3.6, dt) {
+                    fx.push(FxEvent::Kill {
+                        killer: 1,
+                        victim: 4,
+                        weapon: Weapon::Smg,
+                        headshot: false,
+                        grenade: true,
+                    });
+                    fx.push(FxEvent::Kill {
+                        killer: 7,
+                        victim: 2,
+                        weapon: Weapon::Railgun,
+                        headshot: true,
+                        grenade: false,
+                    });
+                }
+                if self.at(4.2, dt) {
+                    self.state.me.grenades = 1;
+                    self.state.me.since_throw = 0.0;
+                }
+            }
+            9 => {
+                self.state.ping_ms = (31.0 + (t * 2.1).sin() * 5.0) as u32;
+                if self.at(0.3, dt) {
+                    self.medals = vec![Medal::Godlike, Medal::Unstoppable];
+                }
+                // A jump, then down to prone.
+                let jump = (t - 0.4) / 1.0;
+                self.state.me.lift = if (0.0..1.0).contains(&jump) { 2.4 * jump * (1.0 - jump) } else { 0.0 };
+                if t > 1.8 {
+                    self.state.me.stance = Stance::Prone;
+                }
+                self.stalled = t > 2.6;
+                self.state.stalled = self.stalled;
             }
             6 => {
                 let cycle = t % 11.0;
@@ -523,7 +648,20 @@ async fn main() {
         ("hud-fight-banner", 6, false, false, 8.3),
         ("hud-chat", 7, false, false, 1.7),
         ("hud-stalled", 1, false, true, 2.5),
+        ("hud-medal-pop", 8, true, false, 3.1),
+        ("hud-medals-netgraph", 8, true, false, 4.45),
+        ("hud-medal-godlike", 9, false, false, 0.95),
+        ("hud-prone-netgraph-stalled", 9, false, false, 3.4),
     ];
+    let tag = arg_value("--tag").unwrap_or_default();
+    let only: Vec<String> = arg_value("--only")
+        .map(|s| s.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+    let plan: Vec<_> = plan
+        .into_iter()
+        .filter(|p| only.is_empty() || only.iter().any(|w| p.0.contains(w.as_str())))
+        .collect();
+    let mut net_toggle = false;
     let mut plan_index = 0;
     if let Some(dir) = &shots_dir {
         let _ = std::fs::create_dir_all(dir);
@@ -547,6 +685,8 @@ async fn main() {
                 (KeyCode::Key5, 5),
                 (KeyCode::Key6, 6),
                 (KeyCode::Key7, 7),
+                (KeyCode::Key8, 8),
+                (KeyCode::Key9, 9),
             ] {
                 if is_key_pressed(key) {
                     sim = Sim::new(tdm, scene);
@@ -570,6 +710,9 @@ async fn main() {
             if is_key_pressed(KeyCode::F) {
                 settings.show_fps = !settings.show_fps;
             }
+            if is_key_pressed(KeyCode::N) {
+                net_toggle = !net_toggle;
+            }
             if is_key_pressed(KeyCode::M) {
                 music_on = !music_on;
                 settings.music_volume = if music_on { Settings::default().music_volume } else { 0.0 };
@@ -591,6 +734,15 @@ async fn main() {
             hud.handle(event, &sim.state);
             audio.handle(event, &sim.state, &settings);
         }
+        // What session.rs does with `Stats`: medals as they are earned, the
+        // summary while the results are up.
+        for medal in std::mem::take(&mut sim.medals) {
+            hud.medal(medal);
+        }
+        if sim.state.phase == MatchPhase::Ended {
+            hud.set_stats(sim.summary());
+        }
+        hud.show_net_graph = sim.net_graph != net_toggle;
         hud.update(dt);
         audio.update(dt, &sim.state, &settings);
 
@@ -603,7 +755,7 @@ async fn main() {
         draw_times.push(started.elapsed().as_secs_f32() * 1000.0);
 
         if !fixed && is_key_down(KeyCode::H) {
-            let help = "1 play  2 low+reload  3 dead  4 scores  5 over  6 warmup  7 chat | T tdm  W weapon  S stall  P protect  F stats  A sound  M music";
+            let help = "1 play  2 low+reload  3 dead  4 scores  5 over  6 warmup  7 chat  8 medals  9 godlike | T tdm  W weapon  S stall  P protect  F stats  N net  A sound  M music";
             draw_rectangle(0.0, screen_height() - 30.0, screen_width(), 30.0, Color::new(0.0, 0.0, 0.0, 0.8));
             draw_text(help, 10.0, screen_height() - 10.0, 18.0, WHITE);
         }
@@ -611,7 +763,7 @@ async fn main() {
         if let Some(dir) = &shots_dir {
             let (name, _, _, _, at) = plan[plan_index];
             if sim.t >= at {
-                save_png(&format!("{dir}/{name}.png"));
+                save_png(&format!("{dir}/{name}{tag}.png"));
                 plan_index += 1;
                 if plan_index == plan.len() {
                     break;

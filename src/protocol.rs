@@ -1,4 +1,4 @@
-//! The UDP wire protocol, version 2: one plain-text message per datagram.
+//! The UDP wire protocol, version 3: one plain-text message per datagram.
 //!
 //! Text rather than binary on purpose: every packet can be read by eye in a
 //! capture, which made the protocol easy to build and is easy to audit. Fields
@@ -7,20 +7,28 @@
 //!
 //! Client -> server
 //!   JOIN name skin              ask to join
-//!   POS seq x y yaw pitch       where I am; seq lets the server drop stale ones
-//!   FIRE yaw pitch              I pulled the trigger aiming here
+//!   POS seq x y yaw pitch stance lift
+//!                               where I am; seq lets the server drop stale
+//!                               ones, stance 0/1/2 stand/crouch/prone, lift
+//!                               how high off the floor a jump has me
+//!   FIRE yaw pitch view         I pulled the trigger aiming here, seeing the
+//!                               world as it was at server time `view` (ms),
+//!                               so the server can rewind for lag compensation
+//!   THROW yaw pitch             throw a frag grenade
 //!   SWITCH weapon               change weapon (0..=4)
 //!   RELOAD
-//!   CHAT text
+//!   CHAT team text              team 1: my team only
 //!   PING stamp rtt              echoed back as PONG; rtt is my last measured
 //!                               round trip, for everyone's scoreboard
+//!   DISCOVER                    LAN browser broadcast; answered with INFO
 //!   BYE
 //!
 //! Server -> client
 //!   WELCOME protocol id mode <map>          accepted; the whole map follows
-//!   SNAP seq ms phase time teams players pickups rockets events
+//!   SNAP seq ms phase time teams players pickups projectiles events
 //!   SHOT shooter weapon seed x y z yaw pitch
 //!   PONG stamp
+//!   INFO protocol mode players max map      for the LAN browser
 //!   FULL | REFUSED reason
 //!
 //! Only the server decides anything: FIRE carries an aim, never a victim, and
@@ -30,11 +38,11 @@
 //! still delivers them; the client drops repeats by event id.
 
 use crate::game::map::{escape, unescape};
-use crate::game::{GameMode, Map, MatchPhase, Team, Weapon};
+use crate::game::{GameMode, Map, MatchPhase, Stance, Team, Weapon};
 
 pub const DEFAULT_PORT: u16 = 34254;
 pub const MAX_PLAYERS: usize = 16;
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// `PlayerSnap::flags` bits.
 pub const FLAG_ALIVE: u8 = 1;
@@ -45,14 +53,28 @@ pub const FLAG_BOT: u8 = 8;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientMessage {
     Join { name: String, skin: u8 },
-    Input { seq: u32, x: f32, y: f32, yaw: f32, pitch: f32 },
-    Fire { yaw: f32, pitch: f32 },
+    Input {
+        seq: u32,
+        x: f32,
+        y: f32,
+        yaw: f32,
+        pitch: f32,
+        stance: Stance,
+        /// Height of the feet above the floor: non-zero only mid-jump.
+        lift: f32,
+    },
+    /// `view_ms` is the server time the shooter's screen showed when they
+    /// fired (their interpolation point), for lag compensation.
+    Fire { yaw: f32, pitch: f32, view_ms: u32 },
+    Throw { yaw: f32, pitch: f32 },
     Switch { weapon: Weapon },
     Reload,
-    Chat { text: String },
+    Chat { team: bool, text: String },
     /// `rtt` is the client's last measured round trip in ms (0 until known):
     /// only the client can time it, and the scoreboard shows everyone's.
     Ping { stamp: u32, rtt: u32 },
+    /// "Is anyone out there?" from a LAN server browser.
+    Discover,
     Bye,
 }
 
@@ -81,6 +103,11 @@ pub struct PlayerSnap {
     pub flags: u8,
     /// Round-trip latency in milliseconds, for the scoreboard.
     pub ping: u32,
+    pub stance: Stance,
+    /// Feet above the floor, mid-jump.
+    pub lift: f32,
+    /// Frag grenades carried.
+    pub grenades: u8,
 }
 
 impl PlayerSnap {
@@ -93,9 +120,35 @@ impl PlayerSnap {
     }
 }
 
-/// A rocket in flight.
+/// What a projectile in flight is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectileKind {
+    #[default]
+    Rocket,
+    Grenade,
+}
+
+impl ProjectileKind {
+    pub fn code(self) -> &'static str {
+        match self {
+            ProjectileKind::Rocket => "r",
+            ProjectileKind::Grenade => "g",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<ProjectileKind> {
+        match code {
+            "r" => Some(ProjectileKind::Rocket),
+            "g" => Some(ProjectileKind::Grenade),
+            _ => None,
+        }
+    }
+}
+
+/// A rocket or a grenade in flight. (The name predates grenades.)
 #[derive(Debug, Clone, PartialEq)]
 pub struct RocketSnap {
+    pub kind: ProjectileKind,
     pub id: u32,
     pub x: f32,
     pub y: f32,
@@ -108,11 +161,13 @@ pub struct RocketSnap {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// `killer == victim` is a suicide (your own rocket); `killer == 0` is the world.
+    /// `grenade`: a frag grenade did it (`weapon` is then what was in hand).
     Kill {
         killer: u32,
         victim: u32,
         weapon: Weapon,
         headshot: bool,
+        grenade: bool,
     },
     /// Damage dealt: drives hit markers for the shooter and the damage-direction
     /// arrow for the victim.
@@ -124,10 +179,11 @@ pub enum Event {
     },
     /// Someone took the pickup at this index of the map's pickup list.
     Pickup { player: u32, spot: u16 },
-    /// A player (re)appeared here; their client snaps to it.
-    Spawn { player: u32, x: f32, y: f32 },
+    /// A player (re)appeared here, facing `yaw`; their client snaps to it.
+    Spawn { player: u32, x: f32, y: f32, yaw: f32 },
     Explosion { x: f32, y: f32, z: f32 },
-    Chat { player: u32, text: String },
+    /// `team`: meant for the speaker's team; other clients do not show it.
+    Chat { player: u32, team: bool, text: String },
     /// Server text for everyone: joins, leaves, match start and end.
     Announce { text: String },
 }
@@ -168,6 +224,16 @@ pub struct Shot {
     pub pitch: f32,
 }
 
+/// What a LAN browser lists for one server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerInfo {
+    pub protocol: u32,
+    pub mode: GameMode,
+    pub players: u32,
+    pub max_players: u32,
+    pub map_name: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum ServerMessage {
     Welcome {
@@ -179,6 +245,8 @@ pub enum ServerMessage {
     Snapshot(Box<Snapshot>),
     Shot(Shot),
     Pong { stamp: u32 },
+    /// The answer to DISCOVER.
+    Info(ServerInfo),
     Full,
     Refused { reason: String },
 }
@@ -245,12 +313,28 @@ impl ClientMessage {
                 y,
                 yaw,
                 pitch,
-            } => format!("POS {seq} {} {} {} {}", num(*x), num(*y), num(*yaw), num(*pitch)),
-            ClientMessage::Fire { yaw, pitch } => format!("FIRE {} {}", num(*yaw), num(*pitch)),
+                stance,
+                lift,
+            } => format!(
+                "POS {seq} {} {} {} {} {} {}",
+                num(*x),
+                num(*y),
+                num(*yaw),
+                num(*pitch),
+                stance.code(),
+                num(*lift)
+            ),
+            ClientMessage::Fire {
+                yaw,
+                pitch,
+                view_ms,
+            } => format!("FIRE {} {} {view_ms}", num(*yaw), num(*pitch)),
+            ClientMessage::Throw { yaw, pitch } => format!("THROW {} {}", num(*yaw), num(*pitch)),
             ClientMessage::Switch { weapon } => format!("SWITCH {}", weapon.index()),
             ClientMessage::Reload => "RELOAD".to_string(),
-            ClientMessage::Chat { text } => format!("CHAT {}", escape(text)),
+            ClientMessage::Chat { team, text } => format!("CHAT {} {}", flag(*team), escape(text)),
             ClientMessage::Ping { stamp, rtt } => format!("PING {stamp} {rtt}"),
+            ClientMessage::Discover => "DISCOVER".to_string(),
             ClientMessage::Bye => "BYE".to_string(),
         }
     }
@@ -276,8 +360,15 @@ impl ClientMessage {
                 y: parse_f32(words.next()?)?,
                 yaw: parse_f32(words.next()?)?,
                 pitch: parse_f32(words.next()?)?,
+                stance: Stance::from_code(words.next()?.parse().ok()?)?,
+                lift: parse_f32(words.next()?)?,
             },
             "FIRE" => ClientMessage::Fire {
+                yaw: parse_f32(words.next()?)?,
+                pitch: parse_f32(words.next()?)?,
+                view_ms: words.next()?.parse().ok()?,
+            },
+            "THROW" => ClientMessage::Throw {
                 yaw: parse_f32(words.next()?)?,
                 pitch: parse_f32(words.next()?)?,
             },
@@ -286,12 +377,14 @@ impl ClientMessage {
             },
             "RELOAD" => ClientMessage::Reload,
             "CHAT" => ClientMessage::Chat {
+                team: parse_flag(words.next()?)?,
                 text: unescape(words.next()?)?,
             },
             "PING" => ClientMessage::Ping {
                 stamp: words.next()?.parse().ok()?,
                 rtt: words.next()?.parse().ok()?,
             },
+            "DISCOVER" => ClientMessage::Discover,
             "BYE" => ClientMessage::Bye,
             _ => return None,
         };
@@ -309,7 +402,7 @@ impl ClientMessage {
 impl PlayerSnap {
     fn encode(&self) -> String {
         format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             self.id,
             escape(&self.name),
             num(self.x),
@@ -327,13 +420,16 @@ impl PlayerSnap {
             self.skin,
             self.team.code(),
             self.flags,
-            self.ping
+            self.ping,
+            self.stance.code(),
+            num(self.lift),
+            self.grenades
         )
     }
 
     fn decode(entry: &str) -> Option<PlayerSnap> {
         let f: Vec<&str> = entry.split(':').collect();
-        if f.len() != 18 {
+        if f.len() != 21 {
             return None;
         }
         Some(PlayerSnap {
@@ -355,6 +451,9 @@ impl PlayerSnap {
             team: Team::from_code(f[15].parse().ok()?)?,
             flags: f[16].parse().ok()?,
             ping: f[17].parse().ok()?,
+            stance: Stance::from_code(f[18].parse().ok()?)?,
+            lift: parse_f32(f[19])?,
+            grenades: f[20].parse().ok()?,
         })
     }
 }
@@ -362,7 +461,8 @@ impl PlayerSnap {
 impl RocketSnap {
     fn encode(&self) -> String {
         format!(
-            "{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}",
+            self.kind.code(),
             self.id,
             num(self.x),
             num(self.y),
@@ -375,17 +475,18 @@ impl RocketSnap {
 
     fn decode(entry: &str) -> Option<RocketSnap> {
         let f: Vec<&str> = entry.split(':').collect();
-        if f.len() != 7 {
+        if f.len() != 8 {
             return None;
         }
         Some(RocketSnap {
-            id: f[0].parse().ok()?,
-            x: parse_f32(f[1])?,
-            y: parse_f32(f[2])?,
-            z: parse_f32(f[3])?,
-            yaw: parse_f32(f[4])?,
-            pitch: parse_f32(f[5])?,
-            owner: f[6].parse().ok()?,
+            kind: ProjectileKind::from_code(f[0])?,
+            id: f[1].parse().ok()?,
+            x: parse_f32(f[2])?,
+            y: parse_f32(f[3])?,
+            z: parse_f32(f[4])?,
+            yaw: parse_f32(f[5])?,
+            pitch: parse_f32(f[6])?,
+            owner: f[7].parse().ok()?,
         })
     }
 }
@@ -399,7 +500,13 @@ impl EventEntry {
                 victim,
                 weapon,
                 headshot,
-            } => format!("{id}:K:{killer}:{victim}:{}:{}", weapon.index(), flag(*headshot)),
+                grenade,
+            } => format!(
+                "{id}:K:{killer}:{victim}:{}:{}:{}",
+                weapon.index(),
+                flag(*headshot),
+                flag(*grenade)
+            ),
             Event::Hit {
                 shooter,
                 victim,
@@ -407,9 +514,13 @@ impl EventEntry {
                 headshot,
             } => format!("{id}:H:{shooter}:{victim}:{damage}:{}", flag(*headshot)),
             Event::Pickup { player, spot } => format!("{id}:P:{player}:{spot}"),
-            Event::Spawn { player, x, y } => format!("{id}:S:{player}:{}:{}", num(*x), num(*y)),
+            Event::Spawn { player, x, y, yaw } => {
+                format!("{id}:S:{player}:{}:{}:{}", num(*x), num(*y), num(*yaw))
+            }
             Event::Explosion { x, y, z } => format!("{id}:X:{}:{}:{}", num(*x), num(*y), num(*z)),
-            Event::Chat { player, text } => format!("{id}:C:{player}:{}", escape(text)),
+            Event::Chat { player, team, text } => {
+                format!("{id}:C:{player}:{}:{}", flag(*team), escape(text))
+            }
             Event::Announce { text } => format!("{id}:A:{}", escape(text)),
         }
     }
@@ -420,12 +531,13 @@ impl EventEntry {
         let arity = |n: usize| (f.len() == n).then_some(());
         let event = match *f.get(1)? {
             "K" => {
-                arity(6)?;
+                arity(7)?;
                 Event::Kill {
                     killer: f[2].parse().ok()?,
                     victim: f[3].parse().ok()?,
                     weapon: Weapon::from_index(f[4].parse().ok()?)?,
                     headshot: parse_flag(f[5])?,
+                    grenade: parse_flag(f[6])?,
                 }
             }
             "H" => {
@@ -445,11 +557,12 @@ impl EventEntry {
                 }
             }
             "S" => {
-                arity(5)?;
+                arity(6)?;
                 Event::Spawn {
                     player: f[2].parse().ok()?,
                     x: parse_f32(f[3])?,
                     y: parse_f32(f[4])?,
+                    yaw: parse_f32(f[5])?,
                 }
             }
             "X" => {
@@ -461,10 +574,11 @@ impl EventEntry {
                 }
             }
             "C" => {
-                arity(4)?;
+                arity(5)?;
                 Event::Chat {
                     player: f[2].parse().ok()?,
-                    text: unescape(f[3])?,
+                    team: parse_flag(f[3])?,
+                    text: unescape(f[4])?,
                 }
             }
             "A" => {
@@ -554,6 +668,14 @@ impl ServerMessage {
                 num(shot.pitch)
             ),
             ServerMessage::Pong { stamp } => format!("PONG {stamp}"),
+            ServerMessage::Info(info) => format!(
+                "INFO {} {} {} {} {}",
+                info.protocol,
+                info.mode.code(),
+                info.players,
+                info.max_players,
+                escape(&info.map_name)
+            ),
             ServerMessage::Full => "FULL".to_string(),
             ServerMessage::Refused { reason } => format!("REFUSED {}", escape(reason)),
         }
@@ -591,6 +713,13 @@ impl ServerMessage {
             "PONG" if rest.len() == 1 => Some(ServerMessage::Pong {
                 stamp: rest[0].parse().ok()?,
             }),
+            "INFO" if rest.len() == 5 => Some(ServerMessage::Info(ServerInfo {
+                protocol: rest[0].parse().ok()?,
+                mode: GameMode::from_code(rest[1])?,
+                players: rest[2].parse().ok()?,
+                max_players: rest[3].parse().ok()?,
+                map_name: unescape(rest[4])?,
+            })),
             "FULL" if rest.is_empty() => Some(ServerMessage::Full),
             "REFUSED" if rest.len() == 1 => Some(ServerMessage::Refused {
                 reason: unescape(rest[0])?,
@@ -624,6 +753,9 @@ mod tests {
             team: Team::Blue,
             flags: FLAG_ALIVE | FLAG_RELOADING,
             ping: 23,
+            stance: Stance::Crouch,
+            lift: 0.125,
+            grenades: 3,
         }
     }
 
@@ -637,6 +769,7 @@ mod tests {
             players: vec![player(1, "alice"), player(2, "bob the builder")],
             pickups: vec![true, false, true],
             rockets: vec![RocketSnap {
+                kind: ProjectileKind::Grenade,
                 id: 9,
                 x: 1.5,
                 y: 0.5,
@@ -653,6 +786,7 @@ mod tests {
                         victim: 2,
                         weapon: Weapon::Railgun,
                         headshot: true,
+                        grenade: false,
                     },
                 },
                 EventEntry {
@@ -674,6 +808,7 @@ mod tests {
                         player: 2,
                         x: 7.5,
                         y: 1.5,
+                        yaw: -2.5,
                     },
                 },
                 EventEntry {
@@ -688,6 +823,7 @@ mod tests {
                     id: 45,
                     event: Event::Chat {
                         player: 1,
+                        team: true,
                         text: "gg: nice; shot | 100%".to_string(),
                     },
                 },
@@ -714,22 +850,31 @@ mod tests {
                 y: 2.25,
                 yaw: -0.75,
                 pitch: 0.125,
+                stance: Stance::Prone,
+                lift: 0.25,
             },
             ClientMessage::Fire {
                 yaw: 3.125,
                 pitch: -0.5,
+                view_ms: 98_765,
+            },
+            ClientMessage::Throw {
+                yaw: 0.5,
+                pitch: 0.25,
             },
             ClientMessage::Switch {
                 weapon: Weapon::Rocket,
             },
             ClientMessage::Reload,
             ClientMessage::Chat {
+                team: false,
                 text: "hello: world; 50%".into(),
             },
             ClientMessage::Ping {
                 stamp: 123_456,
                 rtt: 31,
             },
+            ClientMessage::Discover,
             ClientMessage::Bye,
         ];
         for message in messages {
@@ -824,6 +969,18 @@ mod tests {
             Some(ServerMessage::Pong { stamp: 42 })
         ));
         assert!(matches!(ServerMessage::decode("FULL"), Some(ServerMessage::Full)));
+        let info = ServerInfo {
+            protocol: PROTOCOL_VERSION,
+            mode: GameMode::LastManStanding,
+            players: 5,
+            max_players: MAX_PLAYERS as u32,
+            map_name: "Crypt of the 7 kings".into(),
+        };
+        let Some(ServerMessage::Info(back)) = ServerMessage::decode(&ServerMessage::Info(info.clone()).encode())
+        else {
+            panic!();
+        };
+        assert_eq!(back, info);
         let refused = ServerMessage::Refused {
             reason: "wrong protocol: need v2".into(),
         };
@@ -852,8 +1009,13 @@ mod tests {
             "POS 1 NaN 2 0 0",
             "POS 1 inf 2 0 0",
             "POS 1 2 3",
+            "POS 1 2 3 0 0",
+            "POS 1 2 3 0 0 7 0",
             "FIRE 0.5",
-            "FIRE 0.5 0.1 extra",
+            "FIRE 0.5 0.1",
+            "THROW 1",
+            "CHAT hi",
+            "FIRE 0.5 0.1 5 extra",
             "SWITCH 9",
             "PING -1 0",
             "PING 5",
@@ -872,6 +1034,57 @@ mod tests {
             "FULL now",
         ] {
             assert!(ServerMessage::decode(junk).is_none(), "{junk:?} should be refused");
+        }
+    }
+
+    /// Fuzzing: random bytes, and valid messages with a byte changed, cut
+    /// short or doubled up, must never panic either decoder. (Anything the
+    /// server receives came from a stranger.)
+    #[test]
+    fn decoders_survive_random_and_mutated_datagrams() {
+        let mut rng = crate::game::rng::Rng::new(0xF022);
+        let mut seeds: Vec<String> = vec![
+            ServerMessage::Snapshot(Box::new(snapshot())).encode(),
+            ServerMessage::Welcome {
+                protocol: PROTOCOL_VERSION,
+                id: 3,
+                mode: GameMode::Deathmatch,
+                map: Box::new(Map::generated(1)),
+            }
+            .encode(),
+            "POS 9 1.5 2.5 0.1 -0.2 1 0.25".into(),
+            "FIRE 1 0.5 12345".into(),
+            "THROW 0.5 0.1".into(),
+            "CHAT 1 hello%20there".into(),
+            "INFO 3 dm 2 16 Crypt".into(),
+        ];
+        let alphabet = b"0123456789.-:;% abcXYZKHPSCAGT
+	";
+        for _ in 0..200 {
+            let length = (rng.next_f32() * 80.0) as usize;
+            let junk: String = (0..length)
+                .map(|_| alphabet[(rng.next_f32() * alphabet.len() as f32) as usize % alphabet.len()] as char)
+                .collect();
+            seeds.push(junk);
+        }
+        for seed in seeds.clone() {
+            let bytes = seed.as_bytes();
+            for round in 0..60 {
+                let mut mutated = bytes.to_vec();
+                if mutated.is_empty() {
+                    mutated.push(b'X');
+                }
+                let at = (rng.next_f32() * mutated.len() as f32) as usize % mutated.len();
+                match round % 4 {
+                    0 => mutated[at] = alphabet[at % alphabet.len()],
+                    1 => mutated.truncate(at),
+                    2 => mutated.insert(at, b':'),
+                    _ => mutated.extend_from_slice(&bytes[..at]),
+                }
+                let text = String::from_utf8_lossy(&mutated);
+                let _ = ClientMessage::decode(&text);
+                let _ = ServerMessage::decode(&text);
+            }
         }
     }
 }

@@ -13,7 +13,8 @@ use super::{Batches, View};
 use crate::client::effects::{pickup_color, Effects, FLASH_TIME};
 use crate::client::state::{ClientState, RemotePlayer};
 use crate::game::trace::clear_line;
-use crate::game::{PickupKind, Team, Weapon};
+use crate::game::{PickupKind, Stance, Team, Weapon, EYE_HEIGHT};
+use crate::protocol::ProjectileKind;
 use crate::protocol::FLAG_PROTECTED;
 
 /// Seconds a body lies still before it sinks, and how long the sinking takes.
@@ -22,6 +23,8 @@ const SINK_TIME: f32 = 1.2;
 /// World scale of a held gun relative to its raw model: the Kenney blasters
 /// and characters share a scale, and the characters are shrunk by about this.
 const HELD_GUN: f32 = 0.27;
+/// Nearer than this (in the ground plane) a player is inside the camera.
+const TOO_CLOSE: f32 = 0.32;
 /// Eyeball radius and hover height.
 const EYE_RADIUS: f32 = 0.2;
 const EYE_HOVER: f32 = 0.5;
@@ -156,6 +159,12 @@ pub fn players(
         if distance > view.reach || (distance > 1.0 && to.dot(view.forward) < -0.3 * distance) {
             continue;
         }
+        // Someone standing in the camera (players do not block each other)
+        // would fill the screen from the inside: leave them out until they
+        // step clear.
+        if vec2(r.x - view.eye.x, r.y - view.eye.z).length() < TOO_CLOSE {
+            continue;
+        }
         if !visible(state, view.eye, r.x, r.y) {
             continue;
         }
@@ -171,7 +180,7 @@ pub fn players(
             .map(|f| f.weapon);
         let protected = alive && r.snap.flags & FLAG_PROTECTED != 0;
         if view.classic {
-            classic_eye(b, view, lib, r, sink, wire_eye);
+            classic_eye(b, view, lib, r, r.snap.lift.max(0.0) - sink, wire_eye);
             continue;
         }
         let tint = team_tint(state, r.snap.team);
@@ -179,12 +188,16 @@ pub fn players(
 
         // Grounding: a soft contact shadow (fainter under a floating eye,
         // gone as a body sinks), and in team games a ring in team colour.
+        let lift = r.snap.lift.max(0.0);
         let feet = vec3(r.x, 0.004, r.y);
         let (shadow, strength) = if skin.is_some() {
             (0.3, 0.45)
         } else {
             (0.2, 0.25)
         };
+        // Mid-jump the shadow stays on the floor, tighter and fainter.
+        let airborne = (1.0 - lift * 1.5).clamp(0.35, 1.0);
+        let (shadow, strength) = (shadow * (0.6 + 0.4 * airborne), strength * airborne);
         let mesh = b.soft.room(4, 6);
         flat(
             mesh,
@@ -207,7 +220,8 @@ pub fn players(
                 rgba([c[0], c[1], c[2], 0.55]),
             );
         }
-        let body = heading(r.x, -sink, r.y, r.yaw);
+        // Bodies are lifted by a jump; crouch and prone come in the pose.
+        let body = heading(r.x, lift - sink, r.y, r.yaw);
         let gun_frame = match skin {
             Some(skin) => {
                 let (nv, ni) = rig_size(&skin.rig);
@@ -227,7 +241,7 @@ pub fn players(
                 }
                 body * skin.rig.right_hand(&r.anim)
             }
-            None => eyeball(b, lib, r, sink, tint, protected, state.time),
+            None => eyeball(b, lib, r, lift - sink, tint, protected, state.time),
         };
         let weapon = r.snap.weapon;
         let mdl = &lib.weapons[weapon.index() as usize];
@@ -244,11 +258,18 @@ pub fn players(
 
 /// The classic Maze Wars look for a player: a textured eyeball, turned to
 /// where they are looking. Returns the frame their gun floats in.
+/// How high an eyeball floats for a stance: it ducks with its player, but
+/// never into the floor.
+fn eye_hover(stance: Stance) -> f32 {
+    (EYE_HOVER * stance.eye_height() / EYE_HEIGHT).max(EYE_RADIUS + 0.02)
+}
+
+/// `rise` lifts it (a jump) or, negative, sinks it (a body going away).
 fn eyeball(
     b: &mut Batches,
     lib: &Library,
     r: &RemotePlayer,
-    sink: f32,
+    rise: f32,
     tint: Color,
     protected: bool,
     time: f32,
@@ -256,7 +277,8 @@ fn eyeball(
     let death = r.anim.death.clamp(0.0, 1.0);
     let bob = (time * 2.1 + r.snap.id as f32).sin() * 0.02 * (1.0 - death);
     // Dying, it drops to the floor and rolls over.
-    let height = EYE_HOVER + bob - (EYE_HOVER - EYE_RADIUS) * death * death - sink;
+    let hover = eye_hover(r.snap.stance);
+    let height = hover + bob - (hover - EYE_RADIUS) * death * death + rise;
     let facing = heading(r.x, height, r.y, r.yaw);
     let pitch = r.pitch * (1.0 - death) - death * 1.2;
     let orient = facing * Mat4::from_rotation_x(pitch) * Mat4::from_rotation_z(death * 1.9);
@@ -275,11 +297,12 @@ fn classic_eye(
     view: &View,
     lib: &Library,
     r: &RemotePlayer,
-    sink: f32,
+    rise: f32,
     wire: &[(Vec3, Vec3)],
 ) {
     let death = r.anim.death.clamp(0.0, 1.0);
-    let height = EYE_HOVER - (EYE_HOVER - EYE_RADIUS) * death * death - sink;
+    let hover = eye_hover(r.snap.stance);
+    let height = hover - (hover - EYE_RADIUS) * death * death + rise;
     let world = heading(r.x, height, r.y, r.yaw)
         * Mat4::from_rotation_x(r.pitch * (1.0 - death))
         * Mat4::from_scale(Vec3::splat(EYE_RADIUS));
@@ -463,9 +486,106 @@ fn classic_diamond(b: &mut Batches, view: &View, at: Vec3, spin: f32) {
     }
 }
 
-pub fn rockets(b: &mut Batches, view: &View, state: &ClientState, lib: &Library) {
+/// Tumble angles of grenades in flight, keyed by projectile id, so each
+/// one spins while it moves and lies still once it has rolled to a stop.
+#[derive(Default)]
+pub struct Tumbles {
+    spins: Vec<(u32, Vec3, f32, bool)>,
+}
+
+impl Tumbles {
+    /// This grenade's angle now, advanced by how far it moved.
+    fn advance(&mut self, id: u32, pos: Vec3) -> f32 {
+        match self.spins.iter_mut().find(|s| s.0 == id) {
+            Some(spin) => {
+                // About a turn per 15 cm travelled: fast in the air, slowing
+                // as it rolls, still at rest.
+                spin.2 += (pos - spin.1).length() * 40.0;
+                spin.1 = pos;
+                spin.3 = true;
+                spin.2
+            }
+            None => {
+                self.spins.push((id, pos, id as f32 * 1.3, true));
+                id as f32 * 1.3
+            }
+        }
+    }
+
+    /// Forget grenades that were not seen this frame.
+    fn sweep(&mut self) {
+        self.spins.retain(|s| s.3);
+        for spin in &mut self.spins {
+            spin.3 = false;
+        }
+    }
+}
+
+/// Grenade model scale: the Kenney grenade is 0.24 tall, the thrown one
+/// collides as a 0.06-radius ball.
+const GRENADE_SCALE: f32 = 0.62;
+
+fn grenade(b: &mut Batches, view: &View, lib: &Library, at: Vec3, dir: Vec3, spin: f32, time: f32) {
+    if !view.classic {
+        let mdl = &lib.projectile;
+        // Tumbling end over end about an axis across its flight.
+        let axis = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+        let world = Mat4::from_translation(at)
+            * Mat4::from_quat(Quat::from_axis_angle(axis, spin))
+            * Mat4::from_scale(Vec3::splat(GRENADE_SCALE))
+            * Mat4::from_translation(-mdl.center);
+        append(b, mdl, world, WHITE);
+    }
+    // The fuse: a red telltale blinking a few times a second.
+    let blink = if (time * 5.0).fract() < 0.5 {
+        1.0
+    } else {
+        0.25
+    };
+    let near = ((at - view.eye).length() / 0.8).clamp(0.2, 1.0);
+    let mesh = b.glow.room(8, 12);
+    let hot = view.tone([1.0, 0.25, 0.1, blink * near]);
+    billboard(
+        mesh,
+        at + Vec3::Y * 0.05,
+        view.right,
+        view.up,
+        0.025,
+        0.0,
+        Sprite::Dot.uv(),
+        rgba(hot),
+    );
+    billboard(
+        mesh,
+        at + Vec3::Y * 0.05,
+        view.right,
+        view.up,
+        0.08,
+        0.0,
+        Sprite::Dot.uv(),
+        rgba([hot[0], hot[1], hot[2], 0.25 * blink * near]),
+    );
+}
+
+pub fn rockets(
+    b: &mut Batches,
+    view: &View,
+    state: &ClientState,
+    lib: &Library,
+    tumbles: &mut Tumbles,
+) {
     for rocket in &state.rockets {
         let dir = rocket.dir.normalize_or(Vec3::X);
+        // Inside the camera (just thrown, or flying through the viewer) a
+        // projectile would fill the screen with its underside.
+        if (rocket.pos - view.eye).length() < 0.35 {
+            continue;
+        }
+        if rocket.kind == ProjectileKind::Grenade {
+            let spin = tumbles.advance(rocket.id, rocket.pos);
+            grenade(b, view, lib, rocket.pos, dir, spin, state.time);
+            continue;
+        }
         let tail = rocket.pos - dir * 0.14;
         let flicker = 0.85 + 0.15 * (state.time * 60.0 + rocket.id as f32).sin();
         if !view.classic {
@@ -514,4 +634,5 @@ pub fn rockets(b: &mut Batches, view: &View, state: &ClientState, lib: &Library)
             rgba([fire[0], fire[1], fire[2], 0.25]),
         );
     }
+    tumbles.sweep();
 }

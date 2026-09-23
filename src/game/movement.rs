@@ -60,8 +60,15 @@ pub fn walk(
 /// can look briefly faster than MOVE_SPEED, and a false positive (rubber
 /// banding an honest player) is worse than letting a cheat gain a little.
 pub fn plausible_step(from: (f32, f32), to: (f32, f32), elapsed: f32) -> bool {
+    plausible_step_scaled(from, to, elapsed, 1.0)
+}
+
+/// The same check for someone moving at `speed` times MOVE_SPEED: a stance's
+/// `speed()`, so a prone crawl cannot cover ground at a run. The fixed slack
+/// for bunched packets stays the same whatever the speed.
+pub fn plausible_step_scaled(from: (f32, f32), to: (f32, f32), elapsed: f32, speed: f32) -> bool {
     let distance = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
-    distance <= MOVE_SPEED * elapsed.max(0.0) * 1.6 + 0.4
+    distance <= MOVE_SPEED * speed * elapsed.max(0.0) * 1.6 + 0.4
 }
 
 #[cfg(test)]
@@ -111,5 +118,14 @@ mod tests {
         assert!(!plausible_step((1.0, 1.0), (8.0, 1.0), 0.05));
         // A burst of delayed packets: 0.2 s worth of movement at once is fine.
         assert!(plausible_step((1.0, 1.0), (1.64, 1.0), 0.05));
+    }
+
+    #[test]
+    fn a_slower_speed_allows_less_ground() {
+        // 1.5 tiles in half a second: a walk, but not a crawl.
+        assert!(plausible_step_scaled((1.0, 1.0), (2.5, 1.0), 0.5, 1.0));
+        assert!(!plausible_step_scaled((1.0, 1.0), (2.5, 1.0), 0.5, 0.28));
+        // The burst slack is kept at any speed.
+        assert!(plausible_step_scaled((1.0, 1.0), (1.35, 1.0), 0.0, 0.28));
     }
 }

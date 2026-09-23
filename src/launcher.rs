@@ -1,11 +1,13 @@
 //! Graphical start screen: server address, alias and player name, plus the
-//! saved host list, so the game never has to be started from a console.
+//! games found on the local network and the saved host list, so the game
+//! never has to be started from a console.
 //!
 //! It runs inside the window the caller already opened and draws its own
 //! frames until the player connects or leaves.
 
 use macroquad::prelude::*;
 
+use crate::client::lan::{LanScanner, LanServer};
 use crate::hosts::History;
 
 /// What the caller needs to join a game.
@@ -20,6 +22,46 @@ const MAX_INPUT: usize = 48;
 const FIELD_HEIGHT: f32 = 40.0;
 const ROW_HEIGHT: f32 = 26.0;
 const TEXT_SIZE: u16 = 24;
+
+/// One line of the list under the form: a game found on the LAN, or a
+/// saved host.
+struct Row {
+    /// Left column: the alias, or the LAN game's map and mode.
+    label: String,
+    /// Right column: the address, or the LAN game's players and ping.
+    detail: String,
+    /// What picking the row puts in the address box.
+    address: String,
+    alias: String,
+    lan: bool,
+    /// A LAN server speaking another protocol version cannot be joined.
+    joinable: bool,
+}
+
+impl Row {
+    fn lan(server: &LanServer) -> Row {
+        let version = if server.compatible {
+            String::new()
+        } else {
+            format!("  (v{})", server.info.protocol)
+        };
+        Row {
+            label: format!(
+                "LAN  {} - {}{version}",
+                server.info.map_name,
+                server.info.mode.title()
+            ),
+            detail: format!(
+                "{}/{}  {} ms",
+                server.info.players, server.info.max_players, server.ping_ms
+            ),
+            address: server.address.to_string(),
+            alias: String::new(),
+            lan: true,
+            joinable: server.compatible,
+        }
+    }
+}
 
 /// The saved hosts behave like a fourth widget: while they hold the focus the
 /// number keys pick one instead of being typed into a field.
@@ -97,6 +139,7 @@ pub async fn run(history: &mut History) -> Option<Launch> {
         Focus::Hosts
     };
     let mut error = String::new();
+    let mut scanner = LanScanner::new();
 
     loop {
         if is_key_pressed(KeyCode::Escape) {
@@ -105,10 +148,19 @@ pub async fn run(history: &mut History) -> Option<Launch> {
 
         // A snapshot of the list: we draw it and mutate the history in the
         // same frame, and the borrow checker rightly objects otherwise.
-        let rows: Vec<(String, String)> = history
-            .entries()
+        // Games found on the network come first: they are running right now.
+        let rows: Vec<Row> = scanner
+            .poll()
             .iter()
-            .map(|host| (host.alias.clone(), host.address.clone()))
+            .map(Row::lan)
+            .chain(history.entries().iter().map(|host| Row {
+                label: host.alias.clone(),
+                detail: host.address.clone(),
+                address: host.address.clone(),
+                alias: host.alias.clone(),
+                lan: false,
+                joinable: true,
+            }))
             .collect();
 
         // ------------------------------------------------------ keyboard
@@ -142,9 +194,9 @@ pub async fn run(history: &mut History) -> Option<Launch> {
         if focus == Focus::Hosts {
             for (index, key) in DIGIT_KEYS.iter().enumerate() {
                 if is_key_pressed(*key) {
-                    if let Some((row_alias, row_address)) = rows.get(index) {
-                        address = row_address.clone();
-                        alias = row_alias.clone();
+                    if let Some(row) = rows.get(index).filter(|r| r.joinable) {
+                        address = row.address.clone();
+                        alias = row.alias.clone();
                         error.clear();
                     }
                 }
@@ -193,7 +245,7 @@ pub async fn run(history: &mut History) -> Option<Launch> {
 
         draw_text("MAZE WARS", inner_x, panel_y + 74.0, 54.0, accent());
         draw_text(
-            "pick a saved host or type a server address",
+            "pick a game on your network, a saved host, or type an address",
             inner_x,
             panel_y + 102.0,
             20.0,
@@ -242,7 +294,7 @@ pub async fn run(history: &mut History) -> Option<Launch> {
         }
 
         draw_text(
-            "Saved hosts (press 1-9)",
+            "Network games and saved hosts (press 1-9)",
             inner_x,
             panel_y + 414.0,
             20.0,
@@ -251,7 +303,7 @@ pub async fn run(history: &mut History) -> Option<Launch> {
 
         if rows.is_empty() {
             draw_text(
-                "none yet - the server you join is remembered here",
+                "searching the network... servers you join are remembered here",
                 inner_x,
                 rows_top + 20.0,
                 20.0,
@@ -263,7 +315,7 @@ pub async fn run(history: &mut History) -> Option<Launch> {
         let visible = (((hosts_bottom - rows_top) / ROW_HEIGHT) as usize).min(rows.len());
         let mut pick: Option<usize> = None;
         let mut remove: Option<usize> = None;
-        for (index, (row_alias, row_address)) in rows.iter().take(visible).enumerate() {
+        for (index, entry) in rows.iter().take(visible).enumerate() {
             let row = Rect::new(
                 inner_x,
                 rows_top + index as f32 * ROW_HEIGHT,
@@ -292,35 +344,43 @@ pub async fn run(history: &mut History) -> Option<Launch> {
                     accent(),
                 );
             }
-            let measured = measure_text(row_address, None, 20, 1.0);
+            let measured = measure_text(&entry.detail, None, 20, 1.0);
             let address_x = row.x + row.w - 34.0 - measured.width;
             let alias_x = row.x + 28.0;
             // Keep the alias clear of the address on the right.
-            let shown = head_that_fits(row_alias, address_x - alias_x - 12.0, 20);
-            draw_text(&shown, alias_x, row.y + 17.0, 20.0, WHITE);
-            draw_text(row_address, address_x, row.y + 17.0, 20.0, muted());
-            draw_text(
-                "x",
-                close.x + 5.0,
-                close.y + 15.0,
-                20.0,
-                if close.contains(pointer) { RED } else { muted() },
-            );
+            let shown = head_that_fits(&entry.label, address_x - alias_x - 12.0, 20);
+            let label_color = match (entry.lan, entry.joinable) {
+                (_, false) => muted(),
+                (true, true) => accent(),
+                (false, true) => WHITE,
+            };
+            draw_text(&shown, alias_x, row.y + 17.0, 20.0, label_color);
+            draw_text(&entry.detail, address_x, row.y + 17.0, 20.0, muted());
+            // Only saved hosts can be forgotten; LAN games vanish by themselves.
+            if !entry.lan {
+                draw_text(
+                    "x",
+                    close.x + 5.0,
+                    close.y + 15.0,
+                    20.0,
+                    if close.contains(pointer) { RED } else { muted() },
+                );
+            }
 
             if clicked && over_row {
-                if close.contains(pointer) {
+                if !entry.lan && close.contains(pointer) {
                     remove = Some(index);
-                } else {
+                } else if entry.joinable {
                     pick = Some(index);
                 }
             }
         }
         if let Some(index) = remove {
-            history.forget(&rows[index].0);
+            history.forget(&rows[index].alias);
             history.save();
         } else if let Some(index) = pick {
-            address = rows[index].1.clone();
-            alias = rows[index].0.clone();
+            address = rows[index].address.clone();
+            alias = rows[index].alias.clone();
             error.clear();
         }
 
@@ -332,7 +392,7 @@ pub async fn run(history: &mut History) -> Option<Launch> {
             muted(),
         );
         draw_text(
-            "1-9 picks a saved host while the list is selected, x forgets one",
+            "1-9 picks a game or host while the list is selected, x forgets a host",
             inner_x,
             panel_y + panel_height - 10.0,
             18.0,

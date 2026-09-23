@@ -123,7 +123,7 @@ impl Hud {
 
     pub(super) fn draw_feed(&self, ui: &Ui, state: &ClientState) {
         let right = ui.sw - ui.margin;
-        let mut y = ui.margin + ui.px(22.0);
+        let mut y = self.feed_top(ui);
         let row_h = ui.px(26.0);
         let pad = ui.px(9.0);
         let gap = ui.px(8.0);
@@ -190,6 +190,9 @@ impl Hud {
             let mid = y + row_h * 0.5;
             if e.kind == FeedKind::World {
                 icon_world(cx + icon_w * 0.5, mid, icon_h * 1.2, alpha(DIM, a));
+            } else if e.grenade {
+                // A grenade is narrower than a gun: centred in the same slot.
+                icon_grenade(cx + icon_w * 0.5, mid, icon_h * 1.75, alpha(mix(DIM, WARN, 0.35), a));
             } else {
                 icon_weapon(e.weapon, cx + icon_w * 0.5, mid, icon_h, alpha(DIM, a));
             }
@@ -486,22 +489,45 @@ impl Hud {
             if a <= 0.0 {
                 continue;
             }
-            let name_color = if teams {
-                team_color(line.team)
+            // Team chat wears the team's colour; with no team, the accent.
+            let tc = if line.team == Team::None { ACCENT } else { team_color(line.team) };
+            let name_color = if teams || line.team_only {
+                tc
             } else if line.mine {
                 ACCENT
             } else {
                 mix(INK, ACCENT, 0.35)
             };
+            let text_color = if line.team_only { mix(INK, tc, 0.3) } else { INK };
             let base = y - ui.px(6.0);
+            let row_top = y - line_h;
+            let row_h = line_h - ui.px(2.0);
+            let tag = "TEAM";
+            let tag_w = if line.team_only {
+                self.fonts.measure(ui, tag, Size::Tiny, Face::Hud) + ui.px(10.0)
+            } else {
+                0.0
+            };
+            let lead = if line.team_only { tag_w + ui.px(6.0) } else { 0.0 };
             let nw = self.fonts.measure(ui, &line.name, size, Face::Ui);
             let colon = self.fonts.measure(ui, ": ", size, Face::Ui);
             let tw = self.fonts.measure(ui, &line.text, size, Face::Ui);
-            draw_rectangle(x, y - line_h, nw + colon + tw + ui.px(16.0), line_h - ui.px(2.0), alpha(PANEL, a * 0.8));
+            let w = lead + nw + colon + tw + ui.px(16.0);
+            draw_rectangle(x, row_top, w, row_h, alpha(PANEL, a * 0.8));
             let mut cx = x + ui.px(8.0);
+            if line.team_only {
+                draw_rectangle(x, row_top, w, row_h, alpha(tc, a * 0.10));
+                draw_rectangle(x, row_top, ui.px(3.0), row_h, alpha(tc, a));
+                let th = row_h - ui.px(6.0);
+                let top = row_top + ui.px(3.0);
+                draw_rectangle(cx, top, tag_w, th, alpha(tc, a * 0.28));
+                let tag_base = top + th * 0.5 + ui.cap(Size::Tiny) * 0.5;
+                self.fonts.text(ui, tag, cx + ui.px(5.0), tag_base, Size::Tiny, Face::Hud, alpha(mix(INK, tc, 0.5), a));
+                cx += lead;
+            }
             cx += self.fonts.text(ui, &line.name, cx, base, size, Face::Ui, alpha(name_color, a));
             cx += self.fonts.text(ui, ": ", cx, base, size, Face::Ui, alpha(DIM, a));
-            self.fonts.text(ui, &line.text, cx, base, size, Face::Ui, alpha(INK, a));
+            self.fonts.text(ui, &line.text, cx, base, size, Face::Ui, alpha(text_color, a));
             y -= line_h;
         }
     }

@@ -16,7 +16,7 @@ pub const GRENADE_FUSE: f32 = 2.4;
 /// Speed out of the hand, tiles per second.
 pub const GRENADE_SPEED: f32 = 7.0;
 /// Extra upward angle on a throw, so aiming level still lobs it in an arc.
-const THROW_LIFT: f32 = 0.22;
+pub const THROW_LIFT: f32 = 0.22;
 /// Collision radius: small, but it keeps the grenade visibly off the wall.
 pub const GRENADE_RADIUS: f32 = 0.06;
 /// Share of speed kept straight back off a surface...
@@ -112,7 +112,7 @@ impl Grenade {
 }
 
 /// Would a grenade centred here overlap a wall, the floor or the ceiling?
-fn blocked(maze: &Maze, at: Vec3) -> bool {
+pub fn blocked(maze: &Maze, at: Vec3) -> bool {
     if at.y < GRENADE_RADIUS || at.y > WALL_HEIGHT - GRENADE_RADIUS {
         return true;
     }

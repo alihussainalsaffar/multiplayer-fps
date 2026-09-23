@@ -27,7 +27,8 @@
 //!   --shot FILE --at T save a screenshot at T seconds and exit
 //! ```
 //! Controls: WASD move, arrows turn, hold the right mouse button to look,
-//! space to fire, 1-5 weapons, R reload, C toggles the classic view.
+//! space to fire, G to throw a grenade, J to jump, hold Ctrl to crouch, Z to
+//! go prone, 1-5 weapons, R reload, C toggles the classic view.
 
 use std::f32::consts::{PI, TAU};
 
@@ -37,10 +38,14 @@ use mfps::client::effects::Effects;
 use mfps::client::render::Renderer;
 use mfps::client::settings::Settings;
 use mfps::client::state::{ClientState, FxEvent, LocalPlayer, RemotePlayer, RocketView};
+use mfps::game::projectile::{blast_center, Grenade};
 use mfps::game::trace::{clear_line, wall_distance};
 use mfps::game::weapons::{aim_dir, ALL_WEAPONS};
-use mfps::game::{GameMode, Map, Prop, Team, Theme, Weapon, EYE_HEIGHT, PLAYER_RADIUS};
-use mfps::protocol::{PlayerSnap, Shot, FLAG_ALIVE, FLAG_PROTECTED};
+use mfps::game::{
+    GameMode, Map, Prop, Stance, Team, Theme, Weapon, EYE_HEIGHT, GRAVITY, JUMP_VELOCITY,
+    PLAYER_RADIUS,
+};
+use mfps::protocol::{PlayerSnap, ProjectileKind, Shot, FLAG_ALIVE, FLAG_PROTECTED};
 use mfps::rig::AnimState;
 
 struct Args {
@@ -259,6 +264,9 @@ fn snap(id: u32, skin: u8, weapon: Weapon, team: Team) -> PlayerSnap {
         team,
         flags: FLAG_ALIVE,
         ping: 30,
+        stance: Stance::Stand,
+        lift: 0.0,
+        grenades: 2,
     }
 }
 
@@ -335,7 +343,7 @@ async fn run(args: Args) {
     for i in 0..args.players {
         let cell = if args.fight {
             // Staggered down the corridor, two abreast.
-            let step = (1 + i as i32 / 2).min(run.max(1));
+            let step = (2 + i as i32 / 2).min(run.max(1));
             (start.0 + dir.0 * step, start.1 + dir.1 * step)
         } else if !near.is_empty() {
             near[rng.below(near.len())]
@@ -386,6 +394,12 @@ async fn run(args: Args) {
     let mut next_death = 3.0;
     let mut next_switch = 6.0;
     let mut rocket_id = 0;
+    // Frag grenades in flight, simulated with the game's own physics; they
+    // are shown to the renderer as `RocketView`s of the grenade kind.
+    let mut grenades: Vec<(u32, Grenade)> = Vec::new();
+    let mut next_grenade = 2.8;
+    let mut next_stance = 3.5;
+    let mut prone = false;
     let mut seed = 1u64;
 
     let mut frame_times: Vec<f32> = Vec::new();
@@ -462,6 +476,38 @@ async fn run(args: Args) {
         me.speed += (target_speed - me.speed) * (1.0 - (-dt * 8.0).exp());
         me.recoil = (me.recoil - dt * 4.0).max(0.0);
         me.since_fire += dt;
+        me.since_throw += dt;
+        // Stance and jumping, eased the way the client core does it.
+        if is_key_pressed(KeyCode::Z) {
+            prone = !prone;
+        }
+        me.stance = if prone {
+            Stance::Prone
+        } else if is_key_down(KeyCode::LeftControl) {
+            Stance::Crouch
+        } else {
+            Stance::Stand
+        };
+        me.eye_height += (me.stance.eye_height() - me.eye_height) * (1.0 - (-dt * 12.0).exp());
+        if is_key_pressed(KeyCode::J) && me.lift <= 0.0 && me.stance == Stance::Stand {
+            me.vertical_speed = JUMP_VELOCITY;
+        }
+        if me.lift > 0.0 || me.vertical_speed > 0.0 {
+            me.lift += me.vertical_speed * dt;
+            me.vertical_speed -= GRAVITY * dt;
+            if me.lift <= 0.0 {
+                me.lift = 0.0;
+                me.vertical_speed = 0.0;
+            }
+        }
+        if is_key_pressed(KeyCode::G) || (!args.still && !args.wall && t > next_grenade + 4.0) {
+            if !is_key_pressed(KeyCode::G) {
+                next_grenade += 7.0;
+            }
+            me.since_throw = 0.0;
+            rocket_id += 1;
+            grenades.push((rocket_id, Grenade::thrown(me.eye(), me.yaw, me.pitch)));
+        }
         if let Some(p) = me.reload {
             let p = p + dt / me.weapon.spec().reload_time;
             me.reload = (p < 1.0).then_some(p);
@@ -524,7 +570,7 @@ async fn run(args: Args) {
                 pitch: me.pitch + jitter(&mut rng, 0.5),
             };
             events.push(FxEvent::Shot { shot, mine: true });
-            if seed.is_multiple_of(13) {
+            if seed.is_multiple_of(13) && t < 6.0 {
                 let ahead = wall_distance(&state.map.maze, me.eye(), aim_dir(me.yaw, 0.0), 12.0);
                 let at = me.eye() + aim_dir(me.yaw + jitter(&mut rng, 0.4), 0.0) * (ahead - 0.2);
                 events.push(FxEvent::Explosion {
@@ -553,6 +599,7 @@ async fn run(args: Args) {
             if me.weapon == Weapon::Rocket {
                 rocket_id += 1;
                 state.rockets.push(RocketView {
+                    kind: ProjectileKind::Rocket,
                     id: rocket_id,
                     pos: vec3(me.x, EYE_HEIGHT - 0.1, me.y) + aim_dir(me.yaw, me.pitch) * 0.3,
                     dir: aim_dir(me.yaw, me.pitch),
@@ -581,6 +628,7 @@ async fn run(args: Args) {
                 victim: r.snap.id,
                 weapon: Weapon::Pistol,
                 headshot: false,
+                grenade: false,
             });
         }
         for (i, bot) in bots.iter_mut().enumerate() {
@@ -661,6 +709,15 @@ async fn run(args: Args) {
             r.anim.aim_pitch = r.pitch;
             r.anim.recoil = (r.anim.recoil - dt * 5.0).max(0.0);
             r.anim.time = t;
+            // Ease the rig toward the stance the snapshot says.
+            let (want_crouch, want_prone) = match r.snap.stance {
+                Stance::Stand => (0.0, 0.0),
+                Stance::Crouch => (1.0, 0.0),
+                Stance::Prone => (0.0, 1.0),
+            };
+            let k = 1.0 - (-dt * 8.0).exp();
+            r.anim.crouch += (want_crouch - r.anim.crouch) * k;
+            r.anim.prone += (want_prone - r.anim.prone) * k;
             r.snap.x = r.x;
             r.snap.y = r.y;
             r.snap.yaw = r.yaw;
@@ -699,6 +756,7 @@ async fn run(args: Args) {
             let dir = aim_dir(r.yaw, r.pitch * 0.5 - 0.05);
             rocket_id += 1;
             state.rockets.push(RocketView {
+                kind: ProjectileKind::Rocket,
                 id: rocket_id,
                 pos: vec3(r.x, EYE_HEIGHT - 0.1, r.y) + dir * 0.3,
                 dir,
@@ -720,6 +778,9 @@ async fn run(args: Args) {
         // Rockets fly until they meet a wall.
         let maze = &state.map.maze;
         state.rockets.retain_mut(|rocket| {
+            if rocket.kind == ProjectileKind::Grenade {
+                return true; // stepped with the other grenades below
+            }
             let step = 11.0 * dt;
             let hit = wall_distance(maze, rocket.pos, rocket.dir, step + 0.05);
             if hit < step + 0.05 {
@@ -742,6 +803,49 @@ async fn run(args: Args) {
                 pos: vec3(at.x, 0.25, at.z),
             });
         }
+        // Now and then somebody crouches or drops prone for a few seconds.
+        if t > next_stance && !alive_ids.is_empty() && !args.quiet {
+            next_stance = t + 2.5;
+            let i = alive_ids[rng.below(alive_ids.len())];
+            let r = &mut state.remotes[i];
+            r.snap.stance = match r.snap.stance {
+                Stance::Stand if rng.next() < 0.5 => Stance::Crouch,
+                Stance::Stand => Stance::Prone,
+                _ => Stance::Stand,
+            };
+        }
+        // Grenades: a bot lobs one every few seconds; all of them bounce
+        // along with the game's physics and go off when the fuse runs out.
+        if t > next_grenade && !alive_ids.is_empty() && !args.quiet {
+            next_grenade = t + 3.0;
+            let i = alive_ids[rng.below(alive_ids.len())];
+            let r = &state.remotes[i];
+            rocket_id += 1;
+            let eye = vec3(r.x, EYE_HEIGHT, r.y);
+            grenades.push((rocket_id, Grenade::thrown(eye, r.yaw, r.pitch)));
+        }
+        grenades.retain_mut(|(_, g)| {
+            g.step(&state.map.maze, dt);
+            if g.exploded() {
+                events.push(FxEvent::Explosion {
+                    pos: blast_center(g),
+                });
+                false
+            } else {
+                true
+            }
+        });
+        state.rockets.retain(|r| r.kind == ProjectileKind::Rocket);
+        for (id, g) in &grenades {
+            state.rockets.push(RocketView {
+                kind: ProjectileKind::Grenade,
+                id: *id,
+                pos: g.pos,
+                dir: g.vel.normalize_or(Vec3::X),
+                owner: 0,
+            });
+        }
+
         // Pickups come and go.
         let n = state.pickups.len();
         if n > 0 && rng.next() < dt * 0.5 {

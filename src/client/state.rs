@@ -9,8 +9,9 @@
 use macroquad::math::{vec3, Vec2, Vec3};
 
 use crate::game::weapons::aim_dir;
-use crate::game::{GameMode, Map, MatchPhase, PickupKind, Weapon, EYE_HEIGHT};
-use crate::protocol::{PlayerSnap, Shot};
+use crate::game::projectile::GRENADES_START;
+use crate::game::{GameMode, Map, MatchPhase, PickupKind, Stance, Weapon, EYE_HEIGHT};
+use crate::protocol::{PlayerSnap, ProjectileKind, Shot};
 use crate::rig::AnimState;
 
 /// The player at this keyboard. Position and aim are predicted locally, so
@@ -42,6 +43,18 @@ pub struct LocalPlayer {
     /// Seconds until respawn while dead.
     pub respawn_in: f32,
     pub protected: bool,
+    /// Standing, crouched or prone, as predicted.
+    pub stance: Stance,
+    /// The eye's height above the feet, easing toward the stance's so that
+    /// ducking is a quick glide rather than a jump cut.
+    pub eye_height: f32,
+    /// Feet above the floor while jumping, and the vertical speed.
+    pub lift: f32,
+    pub vertical_speed: f32,
+    /// Frag grenades carried, predicted between snapshots.
+    pub grenades: u8,
+    /// Seconds since the last grenade left this hand.
+    pub since_throw: f32,
 }
 
 impl LocalPlayer {
@@ -61,12 +74,23 @@ impl LocalPlayer {
             raise: None,
             respawn_in: 0.0,
             protected: false,
+            stance: Stance::Stand,
+            eye_height: EYE_HEIGHT,
+            lift: 0.0,
+            vertical_speed: 0.0,
+            grenades: GRENADES_START,
+            since_throw: 10.0,
         }
     }
 
-    /// The camera position.
+    /// The camera position: follows crouching, going prone and jumping.
     pub fn eye(&self) -> Vec3 {
-        vec3(self.x, EYE_HEIGHT, self.y)
+        vec3(self.x, self.eye_height + self.lift, self.y)
+    }
+
+    /// Is this player off the ground?
+    pub fn airborne(&self) -> bool {
+        self.lift > 0.0
     }
 
     /// Unit look direction.
@@ -92,6 +116,8 @@ pub struct RemotePlayer {
 /// A rocket in flight, interpolated for drawing.
 #[derive(Debug, Clone, Copy)]
 pub struct RocketView {
+    /// A rocket or a frag grenade.
+    pub kind: ProjectileKind,
     pub id: u32,
     pub pos: Vec3,
     pub dir: Vec3,
@@ -119,6 +145,11 @@ pub struct ClientState {
     pub team_score: (i32, i32),
     /// Round trip to the server in milliseconds.
     pub ping_ms: u32,
+    /// The server time (ms) that other players are drawn at this frame:
+    /// what a shot is aimed at, sent with FIRE for lag compensation.
+    pub view_ms: u32,
+    /// Share of recent snapshots lost on the way, 0..100, for the net graph.
+    pub packet_loss: f32,
     /// Frames per second, smoothed so the number is readable.
     pub fps: f32,
     /// Seconds since the game window opened; drives idle animations.
@@ -146,6 +177,8 @@ impl ClientState {
             time_left: 0.0,
             team_score: (0, 0),
             ping_ms: 0,
+            view_ms: 0,
+            packet_loss: 0.0,
             fps: 0.0,
             time: 0.0,
             chat_input: None,
@@ -199,6 +232,8 @@ pub enum FxEvent {
         victim: u32,
         weapon: Weapon,
         headshot: bool,
+        /// A frag grenade did it.
+        grenade: bool,
     },
     Pickup {
         player: u32,

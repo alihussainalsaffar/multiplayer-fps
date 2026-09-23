@@ -11,6 +11,7 @@ use super::{
 };
 use crate::client::state::ClientState;
 use crate::game::{PickupKind, Weapon};
+use crate::protocol::ProjectileKind;
 
 impl Effects {
     pub(super) fn tracer(&mut self, weapon: Weapon, start: Vec3, end: Vec3, mine: bool) {
@@ -372,6 +373,30 @@ impl Effects {
                 .map(|&(_, at, _)| at);
             let from = last.unwrap_or(rocket.pos);
             let path = rocket.pos - from;
+            if rocket.kind == ProjectileKind::Grenade {
+                // A grenade has no motor: only the odd spark off its fuse.
+                if path.length() > 0.02 && self.dice.next() < 0.35 {
+                    let vel = self.dice.sphere() * 0.4 + Vec3::Y * 0.3;
+                    self.particles.push(Particle {
+                        pos: rocket.pos,
+                        vel,
+                        age: 0.0,
+                        life: self.dice.range(0.12, 0.25),
+                        size: (0.012, 0.003),
+                        color: ([1.0, 0.7, 0.3, 1.0], [1.0, 0.3, 0.05, 0.0]),
+                        gravity: 2.0,
+                        drag: 1.0,
+                        kind: ParticleKind::Glow,
+                        angle: 0.0,
+                        spin: 0.0,
+                    });
+                }
+                match self.trails.iter_mut().find(|(id, _, _)| *id == rocket.id) {
+                    Some(entry) => *entry = (rocket.id, rocket.pos, true),
+                    None => self.trails.push((rocket.id, rocket.pos, true)),
+                }
+                continue;
+            }
             // One puff every 6 cm of flight, capped per frame for hitches.
             let steps = ((path.length() / 0.06).ceil() as usize).clamp(1, 8);
             let back = -rocket.dir.normalize_or(Vec3::X);

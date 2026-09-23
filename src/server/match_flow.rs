@@ -95,7 +95,7 @@ impl World {
             player.frags = 0;
             player.deaths = 0;
         }
-        self.rockets.clear();
+        self.clear_projectiles();
         self.reset_pickups();
         self.respawn_everyone(now);
         let goal = match self.config.mode {
@@ -113,7 +113,7 @@ impl World {
         self.phase = MatchPhase::Ended;
         self.phase_end = Some(now + END_SCREEN);
         self.round_restart = None;
-        self.rockets.clear();
+        self.clear_projectiles();
         let result = self.result_text();
         self.log.push(format!("phase: ended ({result})"));
         self.announce(result, now);
@@ -144,7 +144,7 @@ impl World {
             if now >= restart {
                 self.round_restart = None;
                 self.round += 1;
-                self.rockets.clear();
+                self.clear_projectiles();
                 self.respawn_everyone(now);
                 self.announce(format!("Round {}: fight!", self.round), now);
             }

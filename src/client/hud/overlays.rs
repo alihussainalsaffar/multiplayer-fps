@@ -61,7 +61,7 @@ impl Hud {
                 self.fonts.text_at(ui, name, ui.cx, y, Size::Big, Face::Hud, DANGER, Align::Center);
 
                 // Weapon line: silhouette, name, and a headshot tag.
-                let wname = d.weapon.spec().name.to_uppercase();
+                let wname = if d.grenade { "FRAG GRENADE".to_string() } else { d.weapon.spec().name.to_uppercase() };
                 let icon_h = ui.px(12.0);
                 let icon_w = icon_h * 2.4;
                 let tw = self.fonts.measure(ui, &wname, Size::Small, Face::Hud);
@@ -75,7 +75,12 @@ impl Hud {
                 if d.kind != FeedKind::World {
                     let total = icon_w + ui.px(10.0) + tw + hs_w;
                     let mut x = ui.cx - total * 0.5;
-                    icon_weapon(d.weapon, x + icon_w * 0.5, line_y - ui.cap(Size::Small) * 0.5, icon_h, INK);
+                    let icon_y = line_y - ui.cap(Size::Small) * 0.5;
+                    if d.grenade {
+                        icon_grenade(x + icon_w * 0.5, icon_y, icon_h * 1.8, INK);
+                    } else {
+                        icon_weapon(d.weapon, x + icon_w * 0.5, icon_y, icon_h, INK);
+                    }
                     x += icon_w + ui.px(10.0);
                     x += self.fonts.text(ui, &wname, x, line_y, Size::Small, Face::Hud, INK);
                     if d.headshot {
@@ -146,7 +151,11 @@ impl Hud {
         let rows: usize = sections.iter().map(|s| s.2.len()).sum();
         let title_h = if ended { ui.px(118.0) } else { ui.px(56.0) };
         let body_h = header_h + rows as f32 * row_h + sections.len() as f32 * if teams { ui.px(34.0) } else { 0.0 };
-        let total_h = title_h + body_h + ui.px(40.0);
+        // The personal panel rides under the table once the match is over.
+        let summary = self.summary.as_ref().filter(|_| ended);
+        let summary_gap = ui.px(12.0);
+        let summary_h = summary.map_or(0.0, |_| ui.px(super::summary::SUMMARY_H) + summary_gap);
+        let total_h = title_h + body_h + ui.px(40.0) + summary_h - if summary.is_some() { ui.px(28.0) } else { 0.0 };
         let mut y = ((ui.sh - total_h) * 0.5).max(ui.margin);
 
         // Title block.
@@ -225,6 +234,9 @@ impl Hud {
             }
         }
 
+        if let Some(s) = summary {
+            self.draw_summary(ui, s, x, y + ui.px(8.0) + summary_gap, w, state.time);
+        }
         if !ended {
             self.fonts.text_at(ui, "hold TAB", ui.cx, y + ui.px(30.0), Size::Tiny, Face::Hud, FAINT, Align::Center);
         }

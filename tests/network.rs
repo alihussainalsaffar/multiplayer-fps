@@ -269,6 +269,8 @@ fn movement_is_broadcast_and_stale_or_impossible_moves_are_refused() {
     let client = join(&address, "walker");
     let (sx, sy) = client.position();
     let pos = |seq, x, y| ClientMessage::Input {
+        stance: mfps::game::Stance::Stand,
+        lift: 0.0,
         seq,
         x,
         y,
@@ -357,7 +359,7 @@ fn a_fire_is_broadcast_as_a_shot_and_a_hit_arrives_in_a_later_snapshot() {
         weapon: Weapon::Pistol,
     });
     std::thread::sleep(Duration::from_millis(350));
-    shooter.send(ClientMessage::Fire { yaw, pitch });
+    shooter.send(ClientMessage::Fire { yaw, pitch, view_ms: 0 });
 
     let deadline = Instant::now() + Duration::from_secs(3);
     let (mut shot, mut hit) = (None, None);
@@ -412,4 +414,27 @@ fn a_ping_is_answered_with_a_pong_and_its_rtt_is_published() {
         }
     }
     assert!(shown, "the rtt did not reach the scoreboard");
+}
+
+#[test]
+fn a_thrown_grenade_flies_in_the_snapshots_then_explodes() {
+    let (_server, address) = start_server(&["--level", "1"]);
+    let client = join(&address, "grenadier");
+    let snap = client.wait_for_snapshot(Duration::from_secs(5), |s| client.me(s).is_some());
+    let before = client.me(&snap).unwrap().grenades;
+    assert!(before > 0, "everyone spawns with grenades");
+
+    // Lobbed straight up: it comes back down nearby, whatever the maze.
+    client.send(ClientMessage::Throw { yaw: 0.0, pitch: 1.2 });
+    let snap = client.wait_for_snapshot(Duration::from_secs(3), |s| {
+        s.rockets
+            .iter()
+            .any(|r| r.kind == ProjectileKind::Grenade && r.owner == client.id)
+    });
+    assert_eq!(client.me(&snap).unwrap().grenades, before - 1);
+    client.wait_for_snapshot(Duration::from_secs(5), |s| {
+        s.events
+            .iter()
+            .any(|e| matches!(e.event, Event::Explosion { .. }))
+    });
 }

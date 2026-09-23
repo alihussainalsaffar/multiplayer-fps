@@ -1,5 +1,6 @@
 //! Pickups: walked over, taken if useful, back after their respawn time.
 
+use crate::game::projectile::GRENADES_MAX;
 use crate::game::weapons::ALL_WEAPONS;
 use crate::game::{PickupKind, Weapon, MAX_ARMOR, MAX_HEALTH, OVERHEAL_HEALTH};
 use crate::protocol::Event;
@@ -68,9 +69,13 @@ impl Player {
             PickupKind::Health => self.health < MAX_HEALTH,
             PickupKind::MegaHealth => self.health < OVERHEAL_HEALTH,
             PickupKind::Armor => self.armor < MAX_ARMOR,
-            PickupKind::Ammo => ALL_WEAPONS
-                .iter()
-                .any(|&w| self.owns(w) && reserve_room(w, self.slot(w)) > 0),
+            // Ammo boxes carry a grenade too.
+            PickupKind::Ammo => {
+                self.grenades < GRENADES_MAX
+                    || ALL_WEAPONS
+                        .iter()
+                        .any(|&w| self.owns(w) && reserve_room(w, self.slot(w)) > 0)
+            }
             PickupKind::Weapon(_) => true,
         }
     }
@@ -88,6 +93,7 @@ impl Player {
                         self.add_reserve(weapon, weapon.spec().reserve_pickup);
                     }
                 }
+                self.add_grenade();
             }
             PickupKind::Weapon(weapon) => {
                 let spec = weapon.spec();

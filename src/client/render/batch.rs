@@ -68,7 +68,16 @@ impl Batch {
     }
 
     #[cfg(test)]
-    fn chunk_count(&self) -> usize {
+    pub fn largest_chunk(&self) -> usize {
+        self.chunks
+            .iter()
+            .map(|c| c.vertices.len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub fn chunk_count(&self) -> usize {
         if self.is_empty() {
             0
         } else {

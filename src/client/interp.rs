@@ -13,8 +13,8 @@ use macroquad::math::vec3;
 
 use super::state::{ClientState, FxEvent, RemotePlayer, RocketView};
 use crate::game::weapons::{aim_dir, Weapon};
-use crate::game::MOVE_SPEED;
-use crate::protocol::{PlayerSnap, Snapshot};
+use crate::game::{Stance, MOVE_SPEED};
+use crate::protocol::{PlayerSnap, ProjectileKind, Snapshot};
 use crate::rig::AnimState;
 
 /// How far in the past other players are drawn. Two snapshot intervals plus
@@ -25,6 +25,8 @@ pub const DELAY_MS: f64 = 100.0;
 const MAX_EXTRAPOLATE_MS: f64 = 150.0;
 /// Metres walked per footstep sound.
 const STRIDE: f32 = 0.62;
+/// How fast a remote player's pose follows a stance change, per second.
+const STANCE_EASE: f32 = 12.0;
 
 /// Per-player animation that lives across frames.
 #[derive(Debug, Clone, Default)]
@@ -33,6 +35,8 @@ struct Track {
     speed: f32,
     recoil: f32,
     death: f32,
+    crouch: f32,
+    prone: f32,
     last: Option<(f32, f32)>,
     step_distance: f32,
 }
@@ -93,6 +97,7 @@ impl Interp {
         let Some(time) = self.render_time(local_ms) else {
             return;
         };
+        state.view_ms = time.max(0.0) as u32;
         let buffer = &self.buffer;
         let tracks = &mut self.tracks;
         let Some((a, b, t)) = bracket(buffer, time) else {
@@ -139,6 +144,16 @@ impl Interp {
             // Stride length sets the leg swing rate, so feet do not skate.
             track.walk_phase += moved * 7.0;
             track.recoil = (track.recoil - dt * 5.0).max(0.0);
+            // Ease between stances over about a sixth of a second.
+            let ease = (dt * STANCE_EASE).min(1.0);
+            let (want_crouch, want_prone) = match newer.stance {
+                Stance::Stand => (0.0, 0.0),
+                Stance::Crouch => (1.0, 0.0),
+                Stance::Prone => (0.0, 1.0),
+            };
+            track.crouch += (want_crouch - track.crouch) * ease;
+            track.prone += (want_prone - track.prone) * ease;
+            let lift = lerp(older.lift, newer.lift, t).max(0.0);
             track.death = if newer.alive() {
                 0.0
             } else {
@@ -169,6 +184,9 @@ impl Interp {
                     death: track.death,
                     // Offset per player so a crowd does not breathe in unison.
                     time: state.time + newer.id as f32 * 0.37,
+                    crouch: track.crouch,
+                    prone: track.prone,
+                    lift,
                 },
             });
         }
@@ -187,6 +205,8 @@ impl Interp {
                         lerp(older.y, newer.y, t),
                         lerp(older.z, newer.z, t),
                     ),
+                    // A grenade arcs and bounces: show it where it is.
+                    None if newer.kind == ProjectileKind::Grenade => vec3(newer.x, newer.y, newer.z),
                     // Launched after the older snapshot: it flies straight, so
                     // step back along its path to the render time.
                     None => {
@@ -196,6 +216,7 @@ impl Interp {
                     }
                 };
                 RocketView {
+                    kind: newer.kind,
                     id: newer.id,
                     pos,
                     dir,
@@ -276,6 +297,9 @@ mod tests {
             team: Team::None,
             flags: FLAG_ALIVE,
             ping: 0,
+            stance: crate::game::Stance::Stand,
+            lift: 0.0,
+            grenades: 2,
         }
     }
 

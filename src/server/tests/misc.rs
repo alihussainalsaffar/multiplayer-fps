@@ -4,7 +4,7 @@ use super::*;
 use crate::server::{CHAT_MAX_CHARS, CLIENT_TIMEOUT, EVENT_CAP, EVENT_WINDOW, SNAPSHOT_INTERVAL};
 
 fn chat(w: &mut World, n: u16, text: &str, now: f64) {
-    w.handle(addr(n), ClientMessage::Chat { text: text.into() }, now);
+    w.handle(addr(n), ClientMessage::Chat { team: false, text: text.into() }, now);
 }
 
 fn chats(events: &[Event]) -> Vec<String> {
@@ -129,4 +129,26 @@ fn nothing_is_broadcast_to_an_empty_server() {
     assert!(out
         .iter()
         .all(|o| !matches!(o, Outgoing::Broadcast(ServerMessage::Snapshot(_)))));
+}
+
+#[test]
+fn team_chat_is_team_only_in_team_modes_and_logged_by_channel() {
+    let say = |mode: GameMode| {
+        let mut w = world(mode);
+        join(&mut w, 1, "alice", 0.0);
+        w.take_log();
+        w.handle(addr(1), ClientMessage::Chat { team: true, text: "push mid".into() }, 1.0);
+        let team = events(&mut w, 1.0).iter().find_map(|e| match e {
+            Event::Chat { team, .. } => Some(*team),
+            _ => None,
+        });
+        (team, w.take_log())
+    };
+    let (team, log) = say(GameMode::Deathmatch);
+    assert_eq!(team, Some(false), "no teams, so everyone hears it");
+    assert!(log.iter().any(|l| l == "chat: alice: push mid"), "{log:?}");
+
+    let (team, log) = say(GameMode::TeamDeathmatch);
+    assert_eq!(team, Some(true));
+    assert!(log.iter().any(|l| l == "chat (team red): alice: push mid"), "{log:?}");
 }

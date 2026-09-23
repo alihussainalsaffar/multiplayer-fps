@@ -12,8 +12,9 @@ use super::input::{cycle_weapon, Intent};
 use super::net::Net;
 use super::state::{ClientState, FxEvent};
 use crate::game::movement::walk;
+use crate::game::projectile::THROW_INTERVAL;
 use crate::game::rng::Rng;
-use crate::game::{Weapon, RESPAWN_DELAY};
+use crate::game::{Stance, Weapon, GRAVITY, JUMP_VELOCITY, RESPAWN_DELAY};
 use crate::protocol::{ClientMessage, Shot, FLAG_PROTECTED, FLAG_RELOADING};
 
 /// Look limit up and down, radians. Matches what the server accepts.
@@ -26,6 +27,10 @@ const AUTOMATIC_BELOW: f32 = 0.15;
 const STRIDE: f32 = 0.62;
 /// A switch the server has not confirmed by then was refused.
 const SWITCH_TIMEOUT: f32 = 0.6;
+/// How fast the eye glides to a new stance's height, per second.
+const STANCE_EASE: f32 = 12.0;
+/// A chat line starting with this goes to the team only.
+pub const TEAM_CHAT_PREFIX: &str = "/t ";
 
 pub struct LocalControl {
     /// Rounds we believe are in the magazine, counted down as we fire and
@@ -38,6 +43,9 @@ pub struct LocalControl {
     step_distance: f32,
     rng: Rng,
     was_alive: bool,
+    /// Grenades thrown that the server has not yet counted.
+    throws_unconfirmed: u8,
+    last_throw_at: f32,
 }
 
 impl Default for LocalControl {
@@ -59,6 +67,8 @@ impl LocalControl {
             // the one that decides damage.
             rng: Rng::new(0x5EED_1234_ABCD),
             was_alive: false,
+            throws_unconfirmed: 0,
+            last_throw_at: f32::NEG_INFINITY,
         }
     }
 
@@ -69,6 +79,11 @@ impl LocalControl {
         state.me.pitch = 0.0;
         state.me.alive = true;
         state.me.recoil = 0.0;
+        state.me.stance = Stance::Stand;
+        state.me.eye_height = Stance::Stand.eye_height();
+        state.me.lift = 0.0;
+        state.me.vertical_speed = 0.0;
+        self.throws_unconfirmed = 0;
         self.predicted_mag = None;
         self.pending_switch = None;
         self.reload_started = None;
@@ -90,11 +105,12 @@ impl LocalControl {
         state.me.yaw = (state.me.yaw + intent.turn).rem_euclid(std::f32::consts::TAU);
         state.me.pitch = (state.me.pitch + intent.look_up).clamp(-PITCH_LIMIT, PITCH_LIMIT);
 
-        if let Some(text) = &intent.chat {
-            net.send(&ClientMessage::Chat { text: text.clone() });
+        for text in intent.chat.iter().chain(intent.quick_chat.iter()) {
+            net.send(&chat_message(text));
         }
 
         state.me.since_fire += dt;
+        state.me.since_throw += dt;
         state.me.recoil = (state.me.recoil - dt * 6.0).max(0.0);
 
         if !state.me.alive {
@@ -104,7 +120,9 @@ impl LocalControl {
             return;
         }
 
+        self.body(state, intent, dt, fx);
         self.walk(state, intent, dt, fx);
+        self.throw(state, intent, net, now);
         self.weapon_actions(state, intent, net, fx, now);
         self.refresh_progress(state, now);
     }
@@ -124,6 +142,13 @@ impl LocalControl {
             state.me.alive = false;
         }
         state.me.protected = snap.flags & FLAG_PROTECTED != 0;
+
+        // Our throws show at once; the server's count catches up a round
+        // trip later, or says a throw was refused.
+        if now - self.last_throw_at > 0.6 {
+            self.throws_unconfirmed = 0;
+        }
+        state.me.grenades = snap.grenades.saturating_sub(self.throws_unconfirmed);
 
         // A switch is shown the moment the key is pressed; the snapshot either
         // confirms it or, after a while, has plainly refused it.
@@ -153,14 +178,64 @@ impl LocalControl {
         }
     }
 
+    /// Stance and jumping: the body under the camera.
+    fn body(&mut self, state: &mut ClientState, intent: &Intent, dt: f32, fx: &mut Vec<FxEvent>) {
+        let me = &mut state.me;
+        // Mid-air there is no ducking to the floor; a crouch in the air is
+        // fine (it tucks the legs), prone waits for the landing.
+        let wanted = if intent.prone {
+            Stance::Prone
+        } else if intent.crouch {
+            Stance::Crouch
+        } else {
+            Stance::Stand
+        };
+        if !(me.airborne() && wanted == Stance::Prone) {
+            me.stance = wanted;
+        }
+        if intent.jump && !me.airborne() && me.stance.can_jump() {
+            me.vertical_speed = JUMP_VELOCITY;
+            me.lift = f32::EPSILON;
+        }
+        if me.airborne() {
+            me.vertical_speed -= GRAVITY * dt;
+            me.lift += me.vertical_speed * dt;
+            if me.lift <= 0.0 {
+                me.lift = 0.0;
+                me.vertical_speed = 0.0;
+                fx.push(FxEvent::Footstep {
+                    pos: vec3(me.x, 0.0, me.y),
+                    mine: true,
+                });
+            }
+        }
+        let target = me.stance.eye_height();
+        me.eye_height += (target - me.eye_height) * (dt * STANCE_EASE).min(1.0);
+    }
+
+    fn throw(&mut self, state: &mut ClientState, intent: &Intent, net: &Net, now: f32) {
+        if !intent.throw_grenade || state.me.grenades == 0 || now - self.last_throw_at < THROW_INTERVAL {
+            return;
+        }
+        net.send(&ClientMessage::Throw {
+            yaw: state.me.yaw,
+            pitch: state.me.pitch,
+        });
+        self.last_throw_at = now;
+        self.throws_unconfirmed += 1;
+        state.me.grenades -= 1;
+        state.me.since_throw = 0.0;
+    }
+
     fn walk(&mut self, state: &mut ClientState, intent: &Intent, dt: f32, fx: &mut Vec<FxEvent>) {
         let before = (state.me.x, state.me.y);
+        let pace = state.me.stance.speed();
         let (x, y) = walk(
             &state.map.maze,
             before,
             state.me.yaw,
-            intent.forward,
-            intent.strafe,
+            intent.forward * pace,
+            intent.strafe * pace,
             dt,
         );
         state.me.x = x;
@@ -175,7 +250,8 @@ impl LocalControl {
         };
         state.me.speed += (target - state.me.speed) * (dt * 10.0).min(1.0);
 
-        self.step_distance += travelled;
+        // Feet in the air make no sound.
+        self.step_distance += if state.me.airborne() { 0.0 } else { travelled };
         if self.step_distance >= STRIDE {
             self.step_distance = 0.0;
             fx.push(FxEvent::Footstep {
@@ -247,6 +323,7 @@ impl LocalControl {
         net.send(&ClientMessage::Fire {
             yaw: state.me.yaw,
             pitch: state.me.pitch,
+            view_ms: state.view_ms,
         });
         self.predicted_mag = Some(mag - 1);
         state.me.since_fire = 0.0;
@@ -288,6 +365,20 @@ impl LocalControl {
     }
 }
 
+/// A typed chat line as sent: "/t hello" goes to the team only.
+fn chat_message(text: &str) -> ClientMessage {
+    match text.strip_prefix(TEAM_CHAT_PREFIX) {
+        Some(rest) => ClientMessage::Chat {
+            team: true,
+            text: rest.to_string(),
+        },
+        None => ClientMessage::Chat {
+            team: false,
+            text: text.to_string(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +406,9 @@ mod tests {
             team: Team::None,
             flags: FLAG_ALIVE,
             ping: 0,
+            stance: crate::game::Stance::Stand,
+            lift: 0.0,
+            grenades: 2,
         }
     }
 

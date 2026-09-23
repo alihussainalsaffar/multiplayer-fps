@@ -2,20 +2,53 @@
 //!
 //! Every hit is decided here from the shooter's eye along the aim the client
 //! sent; a client never names a victim. Bots come through the same `fire`.
+//! Hitscan is traced against everyone as the shooter saw them (see
+//! `history`), each in their own stance and jump.
 
-use macroquad::math::vec3;
+use macroquad::math::Vec3;
 
-use crate::game::trace::{self, Target, Zone};
+use crate::game::trace::{self, Zone};
 use crate::game::weapons::pellet_directions;
-use crate::game::{absorb, GameMode, MatchPhase, Weapon, EYE_HEIGHT, RESPAWN_DELAY};
+use crate::game::{absorb, GameMode, MatchPhase, Weapon, RESPAWN_DELAY};
 use crate::protocol::{Event, ServerMessage, Shot};
 
+use super::history::MAX_REWIND;
 use super::world::World;
 use super::{Outgoing, MAX_PITCH, SWITCH_TIME};
 
+/// What dealt some damage: for the kill feed and the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cause {
+    pub weapon: Weapon,
+    pub headshot: bool,
+    /// A frag grenade; `weapon` is then what the thrower had in hand.
+    pub grenade: bool,
+}
+
+impl Cause {
+    pub fn weapon(weapon: Weapon, headshot: bool) -> Cause {
+        Cause {
+            weapon,
+            headshot,
+            grenade: false,
+        }
+    }
+
+    pub fn grenade(in_hand: Weapon) -> Cause {
+        Cause {
+            weapon: in_hand,
+            headshot: false,
+            grenade: true,
+        }
+    }
+}
+
 impl World {
-    /// A trigger pull. Returns whether a shot actually went off.
-    pub(super) fn fire(&mut self, id: u32, yaw: f32, pitch: f32, now: f64) -> bool {
+    /// A trigger pull. `view` is the server time (seconds) the shooter's
+    /// screen showed, for lag compensation; None traces against the present
+    /// (bots, and clients that have no snapshot yet). Returns whether a shot
+    /// actually went off.
+    pub(super) fn fire(&mut self, id: u32, yaw: f32, pitch: f32, view: Option<f64>, now: f64) -> bool {
         if self.phase == MatchPhase::Ended {
             return false;
         }
@@ -42,7 +75,9 @@ impl World {
         player.yaw = yaw;
         player.pitch = pitch.clamp(-MAX_PITCH, MAX_PITCH);
         let pitch = player.pitch;
-        let eye = vec3(player.x, EYE_HEIGHT, player.y);
+        // From the real eye: a crouching or jumping shooter shoots from lower
+        // or higher up.
+        let eye = player.eye();
 
         let seed = self.rng.next_u64();
         self.outbox
@@ -58,36 +93,38 @@ impl World {
         if weapon.is_projectile() {
             self.launch_rocket(id, eye, yaw, pitch, now);
         } else {
-            self.hitscan(id, weapon, eye, (yaw, pitch), seed, now);
+            // Never further back than MAX_REWIND, never in the future.
+            let view = view.map(|at| at.clamp(now - MAX_REWIND, now));
+            self.hitscan(id, weapon, eye, (yaw, pitch), seed, view, now);
         }
         true
     }
 
-    /// Everyone a shot can hit: the living. Teammates and protected players
+    /// Everyone a shot can hit, in their current pose, into the reusable
+    /// `self.targets` buffer: the living. Teammates and protected players
     /// are in the list too - they stop bullets, they just take no damage.
-    pub(super) fn targets(&self) -> Vec<Target> {
-        self.players
-            .values()
-            .filter(|p| p.alive)
-            .map(|p| Target {
-                id: p.id,
-                x: p.x,
-                y: p.y,
-            })
-            .collect()
+    pub(super) fn gather_targets(&mut self) {
+        self.targets.clear();
+        self.targets
+            .extend(self.players.values().filter(|p| p.alive).map(|p| p.target()));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hitscan(
         &mut self,
         shooter: u32,
         weapon: Weapon,
-        eye: macroquad::math::Vec3,
+        eye: Vec3,
         (yaw, pitch): (f32, f32),
         seed: u64,
+        view: Option<f64>,
         now: f64,
     ) {
         let spec = weapon.spec();
-        let targets = self.targets();
+        self.gather_targets();
+        if let Some(at) = view {
+            self.history.rewind(at, &mut self.targets);
+        }
         // (victim, damage summed over pellets, any pellet in the head)
         let mut struck: Vec<(u32, i32, bool)> = Vec::new();
         for dir in pellet_directions(weapon, yaw, pitch, seed) {
@@ -96,7 +133,7 @@ impl World {
                 eye,
                 dir,
                 spec.range,
-                &targets,
+                &self.targets,
                 shooter,
                 spec.pierce,
             );
@@ -117,21 +154,13 @@ impl World {
             }
         }
         for (victim, damage, head) in struck {
-            self.hurt(shooter, victim, damage, weapon, head, now);
+            self.hurt(shooter, victim, damage, Cause::weapon(weapon, head), now);
         }
     }
 
     /// Deal damage through armour. The one door every source of damage goes
     /// through, so protection and friendly fire are enforced in one place.
-    pub(super) fn hurt(
-        &mut self,
-        attacker: u32,
-        victim_id: u32,
-        damage: i32,
-        weapon: Weapon,
-        headshot: bool,
-        now: f64,
-    ) {
+    pub(super) fn hurt(&mut self, attacker: u32, victim_id: u32, damage: i32, cause: Cause, now: f64) {
         if damage <= 0 || self.phase == MatchPhase::Ended {
             return;
         }
@@ -153,16 +182,16 @@ impl World {
                 shooter: attacker,
                 victim: victim_id,
                 damage,
-                headshot,
+                headshot: cause.headshot,
             },
             now,
         );
         if dead {
-            self.kill(attacker, victim_id, weapon, headshot, now);
+            self.kill(attacker, victim_id, cause, now);
         }
     }
 
-    fn kill(&mut self, killer: u32, victim_id: u32, weapon: Weapon, headshot: bool, now: f64) {
+    fn kill(&mut self, killer: u32, victim_id: u32, cause: Cause, now: f64) {
         let live = self.phase == MatchPhase::Live;
         let lms = self.config.mode == GameMode::LastManStanding;
         let one_life = self.one_life();
@@ -185,24 +214,23 @@ impl World {
         }
 
         let (killer_name, victim_name) = (self.name_of(killer), self.name_of(victim_id));
-        let how = if headshot { ", headshot" } else { "" };
+        let how = match (cause.grenade, cause.headshot) {
+            (true, _) => "grenade".to_string(),
+            (false, true) => format!("{}, headshot", cause.weapon.code()),
+            (false, false) => cause.weapon.code().to_string(),
+        };
         self.log.push(if killer == victim_id {
-            format!(
-                "kill: {victim_name} blew themselves up ({}{how})",
-                weapon.code()
-            )
+            format!("kill: {victim_name} blew themselves up ({how})")
         } else {
-            format!(
-                "kill: {killer_name} fragged {victim_name} ({}{how})",
-                weapon.code()
-            )
+            format!("kill: {killer_name} fragged {victim_name} ({how})")
         });
         self.events.push(
             Event::Kill {
                 killer,
                 victim: victim_id,
-                weapon,
-                headshot,
+                weapon: cause.weapon,
+                headshot: cause.headshot,
+                grenade: cause.grenade,
             },
             now,
         );

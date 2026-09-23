@@ -2,6 +2,8 @@ use super::*;
 
 fn pos(seq: u32, x: f32, y: f32) -> ClientMessage {
     ClientMessage::Input {
+        stance: crate::game::Stance::Stand,
+        lift: 0.0,
         seq,
         x,
         y,
@@ -79,6 +81,8 @@ fn the_dead_do_not_move() {
 fn pitch_is_clamped() {
     let (mut w, id) = walker();
     let message = ClientMessage::Input {
+        stance: crate::game::Stance::Stand,
+        lift: 0.0,
         seq: 1,
         x: 3.5,
         y: 1.5,
@@ -87,4 +91,83 @@ fn pitch_is_clamped() {
     };
     w.handle(addr(1), message, 1.05);
     assert_eq!(w.players[&id].pitch, crate::server::MAX_PITCH);
+}
+
+fn pos_in(seq: u32, x: f32, y: f32, stance: crate::game::Stance) -> ClientMessage {
+    ClientMessage::Input {
+        stance,
+        lift: 0.0,
+        seq,
+        x,
+        y,
+        yaw: 0.0,
+        pitch: 0.0,
+    }
+}
+
+#[test]
+fn a_prone_crawl_cannot_cover_ground_at_a_run() {
+    use crate::game::Stance;
+    // Prone for a good while already, then 1.5 tiles in half a second.
+    let (mut w, id) = walker();
+    w.handle(addr(1), pos_in(1, 3.5, 1.5, Stance::Prone), 0.5);
+    w.handle(addr(1), pos_in(2, 3.5, 1.5, Stance::Prone), 1.0);
+    w.handle(addr(1), pos_in(3, 5.0, 1.5, Stance::Prone), 1.5);
+    assert_eq!(at(&w, id), (3.5, 1.5), "too fast for a crawl");
+    // At a crawl's pace it is fine.
+    w.handle(addr(1), pos_in(4, 3.9, 1.5, Stance::Prone), 2.0);
+    assert_eq!(at(&w, id), (3.9, 1.5));
+
+    // The same 1.5 tiles standing up is a walk.
+    let (mut w, id) = walker();
+    w.handle(addr(1), pos_in(1, 3.5, 1.5, Stance::Stand), 1.0);
+    w.handle(addr(1), pos_in(2, 5.0, 1.5, Stance::Stand), 1.5);
+    assert_eq!(at(&w, id), (5.0, 1.5));
+}
+
+#[test]
+fn just_after_going_prone_the_old_speed_still_counts() {
+    use crate::game::Stance;
+    // Running, then down: the step that spans the change is allowed the
+    // faster stance for a moment, so an honest player is not pulled back.
+    let (mut w, id) = walker();
+    w.handle(addr(1), pos_in(1, 3.5, 1.5, Stance::Stand), 1.0);
+    w.handle(addr(1), pos_in(2, 3.5, 1.5, Stance::Prone), 1.05);
+    w.handle(addr(1), pos_in(3, 4.7, 1.5, Stance::Prone), 1.3);
+    assert_eq!(at(&w, id), (4.7, 1.5));
+
+    // Long after the change it is a crawl again.
+    let (mut w, id) = walker();
+    w.handle(addr(1), pos_in(1, 3.5, 1.5, Stance::Prone), 0.5);
+    w.handle(addr(1), pos_in(2, 3.5, 1.5, Stance::Prone), 1.05);
+    w.handle(addr(1), pos_in(3, 4.7, 1.5, Stance::Prone), 1.3);
+    assert_eq!(at(&w, id), (3.5, 1.5));
+}
+
+#[test]
+fn nobody_walks_into_another_player_but_nobody_gets_stuck_either() {
+    let (mut w, id) = walker();
+    let other = join(&mut w, 2, "other", 0.0);
+    place(&mut w, other, 4.5, 1.5);
+    // Up to arm's length is fine...
+    w.handle(addr(1), pos(1, 4.0, 1.5), 1.2);
+    assert_eq!(at(&w, id), (4.0, 1.5));
+    // ...into their body is not.
+    w.handle(addr(1), pos(2, 4.2, 1.5), 1.3);
+    assert_eq!(at(&w, id), (4.0, 1.5));
+    // Around them is.
+    w.handle(addr(1), pos(3, 4.1, 2.1), 1.5);
+    assert_eq!(at(&w, id), (4.1, 2.1));
+
+    // Already overlapping (spawned on top, say): free to move, apart or not.
+    place(&mut w, id, 4.4, 1.5);
+    w.handle(addr(1), pos(4, 4.3, 1.5), 1.7);
+    assert_eq!(at(&w, id), (4.3, 1.5));
+    w.handle(addr(1), pos(5, 3.8, 1.5), 1.9);
+    assert_eq!(at(&w, id), (3.8, 1.5));
+
+    // The dead are no obstacle.
+    w.players.get_mut(&other).unwrap().alive = false;
+    w.handle(addr(1), pos(6, 4.4, 1.5), 2.2);
+    assert_eq!(at(&w, id), (4.4, 1.5));
 }

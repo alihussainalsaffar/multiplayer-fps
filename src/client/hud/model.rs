@@ -11,6 +11,8 @@ use std::f32::consts::{PI, TAU};
 
 use macroquad::math::Vec2;
 
+use crate::client::stats::{Medal, Tally};
+use crate::game::weapons::ALL_WEAPONS;
 use crate::game::{GameMode, Team, Weapon};
 use crate::protocol::PlayerSnap;
 
@@ -102,6 +104,8 @@ pub struct FeedEntry {
     pub victim_team: Team,
     pub weapon: Weapon,
     pub headshot: bool,
+    /// A frag grenade did it: the feed shows a grenade, not the weapon.
+    pub grenade: bool,
     /// This player did the killing.
     pub by_me: bool,
     /// This player was killed.
@@ -414,6 +418,307 @@ pub fn fire_kick(since_fire: f32) -> f32 {
     }
 }
 
+// ---------------------------------------------------------------- medals
+
+/// Seconds a medal takes to pop in, stays up, and fades out.
+pub const MEDAL_POP: f32 = 0.22;
+pub const MEDAL_HOLD: f32 = 1.6;
+pub const MEDAL_FADE: f32 = 0.4;
+pub const MEDAL_LIFE: f32 = MEDAL_POP + MEDAL_HOLD + MEDAL_FADE;
+/// More than this many waiting and the queue plays faster.
+pub const MEDAL_BACKLOG: usize = 3;
+pub const MEDAL_RUSH: f32 = 2.5;
+/// A burst beyond this is not worth replaying; the oldest waiting go first.
+pub const MEDAL_QUEUE_MAX: usize = 10;
+
+/// Medals shown one at a time, in the order earned.
+#[derive(Debug, Clone, Default)]
+pub struct MedalQueue {
+    pending: VecDeque<Medal>,
+    current: Option<(Medal, f32)>,
+}
+
+impl MedalQueue {
+    pub fn push(&mut self, medal: Medal) {
+        if self.current.is_none() {
+            self.current = Some((medal, 0.0));
+            return;
+        }
+        if self.pending.len() == MEDAL_QUEUE_MAX {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(medal);
+    }
+
+    /// How fast the current medal ages: normal, or rushed through a backlog.
+    pub fn speed(&self) -> f32 {
+        if self.pending.len() > MEDAL_BACKLOG {
+            MEDAL_RUSH
+        } else {
+            1.0
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        let speed = self.speed();
+        if let Some((_, age)) = &mut self.current {
+            *age += dt * speed;
+            if *age >= MEDAL_LIFE {
+                self.current = None;
+            }
+        }
+        if self.current.is_none() {
+            self.current = self.pending.pop_front().map(|m| (m, 0.0));
+        }
+    }
+
+    /// The medal on screen and its age in medal-seconds.
+    pub fn current(&self) -> Option<(Medal, f32)> {
+        self.current
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.current = None;
+    }
+}
+
+/// 0 (plain) to 3 (legendary), from `Medal::rank`.
+pub fn medal_tier(medal: Medal) -> u8 {
+    match medal.rank() {
+        0..=2 => 0,
+        3..=5 => 1,
+        6..=8 => 2,
+        _ => 3,
+    }
+}
+
+/// Size and opacity of a medal banner at `age`: overshoots in, holds, fades.
+pub fn medal_pop(age: f32) -> (f32, f32) {
+    let a = fade(age, MEDAL_LIFE, MEDAL_POP * 0.5, MEDAL_FADE);
+    let t = (age / MEDAL_POP).clamp(0.0, 1.0);
+    // Ease-out-back from 0.4: lands a little past full size and settles.
+    let c = 2.2;
+    let back = 1.0 + (c + 1.0) * (t - 1.0).powi(3) + c * (t - 1.0).powi(2);
+    let scale = 0.4 + 0.6 * back;
+    // And shrinks slightly as it leaves.
+    let out = ((age - (MEDAL_LIFE - MEDAL_FADE)) / MEDAL_FADE).clamp(0.0, 1.0);
+    (scale * (1.0 - 0.12 * out), a)
+}
+
+/// Medals earned this match, grandest first, with counts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MedalTally {
+    counts: Vec<(Medal, u32)>,
+}
+
+impl MedalTally {
+    pub fn add(&mut self, medal: Medal) {
+        match self.counts.iter_mut().find(|(m, _)| *m == medal) {
+            Some((_, n)) => *n += 1,
+            None => {
+                self.counts.push((medal, 1));
+                self.counts.sort_by_key(|(m, _)| std::cmp::Reverse(m.rank()));
+            }
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (Medal, u32)> + '_ {
+        self.counts.iter().copied()
+    }
+
+    pub fn total(&self) -> u32 {
+        self.counts.iter().map(|(_, n)| n).sum()
+    }
+
+    pub fn clear(&mut self) {
+        self.counts.clear();
+    }
+}
+
+// ----------------------------------------------------------- match summary
+
+/// One weapon's line on the end-of-match panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponLine {
+    pub weapon: Weapon,
+    pub fired: u32,
+    pub landed: u32,
+    pub kills: u32,
+}
+
+impl WeaponLine {
+    pub fn accuracy(&self) -> f32 {
+        if self.fired == 0 {
+            0.0
+        } else {
+            (self.landed as f32 / self.fired as f32).min(1.0)
+        }
+    }
+}
+
+/// This player's match in numbers, for the results screen. Plain data, so
+/// the HUD never holds on to `Stats` itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchSummary {
+    pub kills: u32,
+    pub deaths: u32,
+    pub headshots: u32,
+    pub best_streak: u32,
+    /// Weapons actually used (fired or scored with), in slot order.
+    pub weapons: Vec<WeaponLine>,
+}
+
+impl MatchSummary {
+    pub fn from_tally(t: &Tally) -> MatchSummary {
+        let weapons = ALL_WEAPONS
+            .iter()
+            .map(|&weapon| {
+                let i = weapon.index() as usize;
+                WeaponLine {
+                    weapon,
+                    fired: t.fired[i],
+                    landed: t.landed[i],
+                    kills: t.weapon_kills[i],
+                }
+            })
+            .filter(|l| l.fired > 0 || l.kills > 0)
+            .collect();
+        MatchSummary {
+            kills: t.kills,
+            deaths: t.deaths,
+            headshots: t.headshots,
+            best_streak: t.best_streak,
+            weapons,
+        }
+    }
+
+    /// The same finite K/D as `Tally::kd`.
+    pub fn kd(&self) -> f32 {
+        self.kills as f32 / self.deaths.max(1) as f32
+    }
+
+    pub fn accuracy(&self) -> f32 {
+        let fired: u32 = self.weapons.iter().map(|w| w.fired).sum();
+        let landed: u32 = self.weapons.iter().map(|w| w.landed).sum();
+        if fired == 0 {
+            0.0
+        } else {
+            (landed as f32 / fired as f32).min(1.0)
+        }
+    }
+}
+
+// ------------------------------------------------------------ team chat
+
+pub const TEAM_PREFIX: &str = "(team) ";
+
+/// Splits the "(team) " marker off a chat line.
+pub fn team_chat(text: &str) -> (bool, &str) {
+    match text.strip_prefix(TEAM_PREFIX) {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    }
+}
+
+// ------------------------------------------------------------- net graph
+
+/// The graph keeps one bar per bin, so its time span does not depend on the
+/// frame rate: 60 bins of 0.1 s is the last six seconds.
+pub const NET_BIN: f32 = 0.1;
+pub const NET_BINS: usize = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NetBin {
+    /// Worst ping seen in the bin.
+    pub ping: u32,
+    pub stalled: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NetGraph {
+    bins: VecDeque<NetBin>,
+    open: Option<NetBin>,
+    bin_age: f32,
+    last_time: Option<f32>,
+    /// Frame-to-frame times (ms) this window, for the worst-frame readout.
+    worst_frame: VecDeque<f32>,
+    frame_bin_worst: f32,
+    stall_since: Option<f32>,
+}
+
+impl NetGraph {
+    /// Called once per frame with the clock and the connection's state.
+    pub fn sample(&mut self, time: f32, ping: u32, stalled: bool) {
+        let dt = match self.last_time {
+            Some(last) if time >= last => (time - last).min(1.0),
+            Some(_) => {
+                // The clock went backwards (a new session): start over.
+                *self = NetGraph::default();
+                0.0
+            }
+            None => 0.0,
+        };
+        self.last_time = Some(time);
+        self.stall_since = if stalled { Some(self.stall_since.unwrap_or(time)) } else { None };
+        self.frame_bin_worst = self.frame_bin_worst.max(dt * 1000.0);
+
+        let bin = self.open.get_or_insert(NetBin { ping, stalled });
+        bin.ping = bin.ping.max(ping);
+        bin.stalled |= stalled;
+        self.bin_age += dt;
+        while self.bin_age >= NET_BIN {
+            self.bin_age -= NET_BIN;
+            let closed = self.open.take().unwrap_or(NetBin { ping, stalled });
+            if self.bins.len() == NET_BINS {
+                self.bins.pop_front();
+                self.worst_frame.pop_front();
+            }
+            self.bins.push_back(closed);
+            self.worst_frame.push_back(self.frame_bin_worst);
+            self.frame_bin_worst = 0.0;
+            self.open = Some(NetBin { ping, stalled });
+        }
+    }
+
+    /// Oldest first.
+    pub fn bins(&self) -> impl ExactSizeIterator<Item = &NetBin> {
+        self.bins.iter()
+    }
+
+    pub fn peak(&self) -> u32 {
+        self.bins.iter().map(|b| b.ping).max().unwrap_or(0)
+    }
+
+    /// Mean change between neighbouring bins, in ms.
+    pub fn jitter(&self) -> f32 {
+        if self.bins.len() < 2 {
+            return 0.0;
+        }
+        let total: u32 = self
+            .bins
+            .iter()
+            .zip(self.bins.iter().skip(1))
+            .map(|(a, b)| a.ping.abs_diff(b.ping))
+            .sum();
+        total as f32 / (self.bins.len() - 1) as f32
+    }
+
+    /// The longest frame in the window, in ms.
+    pub fn worst_frame_ms(&self) -> f32 {
+        self.worst_frame.iter().copied().fold(self.frame_bin_worst, f32::max)
+    }
+
+    /// Seconds since snapshots stopped arriving, while they have.
+    pub fn stale_for(&self) -> Option<f32> {
+        Some(self.last_time? - self.stall_since?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +745,9 @@ mod tests {
             team,
             flags: FLAG_ALIVE,
             ping: 20,
+            stance: crate::game::Stance::Stand,
+            lift: 0.0,
+            grenades: 2,
         }
     }
 
@@ -502,6 +810,7 @@ mod tests {
                 victim_team: Team::None,
                 weapon: Weapon::Smg,
                 headshot: false,
+                grenade: false,
                 by_me: false,
                 on_me: false,
                 widths: Cell::new((0, 0.0, 0.0)),
@@ -652,5 +961,121 @@ mod tests {
         assert_eq!(log.len(), 3);
         log.tick(0.02);
         assert!(log.is_empty());
+    }
+
+    #[test]
+    fn medals_show_one_at_a_time_in_order() {
+        let mut q = MedalQueue::default();
+        assert!(q.current().is_none());
+        q.push(Medal::FirstBlood);
+        q.push(Medal::Headshot);
+        assert_eq!(q.current().map(|c| c.0), Some(Medal::FirstBlood), "the first shows at once");
+        assert_eq!(q.waiting(), 1);
+        q.tick(MEDAL_LIFE - 0.01);
+        assert_eq!(q.current().map(|c| c.0), Some(Medal::FirstBlood));
+        q.tick(0.02);
+        assert_eq!(q.current(), Some((Medal::Headshot, 0.0)), "the next starts fresh");
+        q.tick(MEDAL_LIFE);
+        assert!(q.current().is_none());
+    }
+
+    #[test]
+    fn a_medal_backlog_plays_faster_and_is_capped() {
+        let mut q = MedalQueue::default();
+        for _ in 0..4 {
+            q.push(Medal::Headshot);
+        }
+        assert_eq!(q.speed(), 1.0, "three waiting is still normal speed");
+        q.push(Medal::DoubleKill);
+        assert_eq!(q.speed(), MEDAL_RUSH);
+        q.tick(MEDAL_LIFE / MEDAL_RUSH + 0.01);
+        assert_eq!(q.waiting(), 3, "rushed through one medal");
+        assert_eq!(q.speed(), 1.0, "and back to normal once the backlog is small");
+        for _ in 0..30 {
+            q.push(Medal::Godlike);
+        }
+        assert_eq!(q.waiting(), MEDAL_QUEUE_MAX);
+        q.clear();
+        assert!(q.current().is_none() && q.waiting() == 0);
+    }
+
+    #[test]
+    fn medal_pop_overshoots_then_holds_then_fades() {
+        let (s0, a0) = medal_pop(0.0);
+        assert!(s0 < 0.5 && a0 == 0.0);
+        let peak = (0..=20).map(|i| medal_pop(MEDAL_POP * i as f32 / 20.0).0).fold(0.0, f32::max);
+        assert!(peak > 1.02, "overshoots: {peak}");
+        let (s, a) = medal_pop(1.0);
+        assert!((s - 1.0).abs() < 1e-4 && a == 1.0);
+        let (s_end, a_end) = medal_pop(MEDAL_LIFE);
+        assert!(a_end == 0.0 && s_end < 1.0);
+    }
+
+    #[test]
+    fn grander_medals_get_higher_tiers_and_the_tally_counts() {
+        assert_eq!(medal_tier(Medal::Headshot), 0);
+        assert_eq!(medal_tier(Medal::FirstBlood), 1);
+        assert_eq!(medal_tier(Medal::KillingSpree), 2);
+        assert_eq!(medal_tier(Medal::Godlike), 3);
+        let mut t = MedalTally::default();
+        for m in [Medal::Headshot, Medal::Godlike, Medal::Headshot, Medal::DoubleKill] {
+            t.add(m);
+        }
+        let got: Vec<(Medal, u32)> = t.iter().collect();
+        assert_eq!(got, [(Medal::Godlike, 1), (Medal::DoubleKill, 1), (Medal::Headshot, 2)]);
+        assert_eq!(t.total(), 4);
+    }
+
+    #[test]
+    fn match_summary_lists_only_weapons_used() {
+        let mut t = Tally::default();
+        t.kills = 9;
+        t.deaths = 3;
+        t.best_streak = 5;
+        t.fired[Weapon::Smg.index() as usize] = 40;
+        t.landed[Weapon::Smg.index() as usize] = 10;
+        t.weapon_kills[Weapon::Rocket.index() as usize] = 2;
+        let s = MatchSummary::from_tally(&t);
+        let used: Vec<Weapon> = s.weapons.iter().map(|w| w.weapon).collect();
+        assert_eq!(used, [Weapon::Smg, Weapon::Rocket]);
+        assert!((s.weapons[0].accuracy() - 0.25).abs() < 1e-6);
+        assert_eq!(s.weapons[1].accuracy(), 0.0, "kills without shots do not divide by zero");
+        assert!((s.kd() - 3.0).abs() < 1e-6);
+        assert!((s.accuracy() - 0.25).abs() < 1e-6);
+        assert_eq!(MatchSummary::default().kd(), 0.0);
+    }
+
+    #[test]
+    fn team_chat_prefix_is_recognised() {
+        assert_eq!(team_chat("(team) push mid"), (true, "push mid"));
+        assert_eq!(team_chat("push mid"), (false, "push mid"));
+        assert_eq!(team_chat("(team)"), (false, "(team)"));
+    }
+
+    #[test]
+    fn net_graph_bins_by_time_not_frames() {
+        let mut g = NetGraph::default();
+        // 120 fps for 1.05 s with a spike in the middle.
+        for i in 0..=126 {
+            let ping = if i == 60 { 180 } else { 30 };
+            g.sample(i as f32 / 120.0, ping, false);
+        }
+        assert_eq!(g.bins().len(), 10);
+        assert_eq!(g.peak(), 180, "a one-frame spike survives the binning");
+        assert!(g.jitter() > 0.0);
+        assert!((g.worst_frame_ms() - 1000.0 / 120.0).abs() < 0.1);
+        assert_eq!(g.stale_for(), None);
+        // Ten seconds later the window has rolled over.
+        for i in 0..=1200 {
+            g.sample(2.0 + i as f32 / 120.0, 40, i > 1080);
+        }
+        assert_eq!(g.bins().len(), NET_BINS);
+        assert_eq!(g.peak(), 40);
+        let stale = g.stale_for().unwrap();
+        assert!((stale - 1.0).abs() < 0.02, "{stale}");
+        assert!(g.bins().last().unwrap().stalled);
+        // A clock that jumps back starts a fresh graph.
+        g.sample(0.0, 20, false);
+        assert_eq!(g.bins().len(), 0);
     }
 }

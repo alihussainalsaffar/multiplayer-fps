@@ -6,7 +6,8 @@
 
 use crate::bot::{Bot, BotView};
 use crate::game::movement::collides;
-use crate::game::{MatchPhase, PickupKind};
+use crate::game::trace::Target;
+use crate::game::{MatchPhase, PickupKind, Team, MAX_JUMP_HEIGHT};
 use crate::protocol::MAX_PLAYERS;
 
 use super::world::World;
@@ -51,33 +52,45 @@ impl World {
         seated
     }
 
-    /// Let every living bot think, then act on what it decided.
+    /// Let every living bot think, then act on what it decided. The lists a
+    /// bot sees are rebuilt into buffers kept between ticks, so a tick
+    /// allocates nothing once they have grown to size.
     pub(super) fn update_bots(&mut self, now: f64, dt: f64) {
-        let bots: Vec<u32> = self
-            .players
-            .values()
-            .filter(|p| p.alive && p.is_bot())
-            .map(|p| p.id)
-            .collect();
-        if bots.is_empty() {
+        let mut scratch = std::mem::take(&mut self.bot_scratch);
+        scratch.bots.clear();
+        scratch.bots.extend(
+            self.players
+                .values()
+                .filter(|p| p.alive && p.is_bot())
+                .map(|p| p.id),
+        );
+        if scratch.bots.is_empty() {
+            self.bot_scratch = scratch;
             return;
         }
         // Everyone sees the world as it was at the start of the tick.
-        let living = self.targets();
-        let health_pickups: Vec<(f32, f32)> = self
-            .map
-            .pickups
-            .iter()
-            .zip(&self.pickup_back)
-            .filter(|(spot, back)| {
-                back.is_none() && matches!(spot.kind, PickupKind::Health | PickupKind::MegaHealth)
-            })
-            .map(|(spot, _)| spot.position())
-            .collect();
+        scratch.living.clear();
+        scratch.living.extend(
+            self.players
+                .values()
+                .filter(|p| p.alive)
+                .map(|p| (p.target(), p.team)),
+        );
+        scratch.health.clear();
+        scratch.health.extend(
+            self.map
+                .pickups
+                .iter()
+                .zip(&self.pickup_back)
+                .filter(|(spot, back)| {
+                    back.is_none() && matches!(spot.kind, PickupKind::Health | PickupKind::MegaHealth)
+                })
+                .map(|(spot, _)| spot.position()),
+        );
         let teams = self.config.mode.has_teams();
         let can_fire = self.phase != MatchPhase::Ended;
 
-        for id in bots {
+        for &id in &scratch.bots {
             let Some(mut brain) = self
                 .players
                 .get_mut(&id)
@@ -87,14 +100,14 @@ impl World {
                 continue;
             };
             let player = &self.players[&id];
-            let enemies: Vec<_> = living
-                .iter()
-                .filter(|t| {
-                    let other = &self.players[&t.id];
-                    t.id != id && !(teams && other.team == player.team)
-                })
-                .copied()
-                .collect();
+            scratch.enemies.clear();
+            scratch.enemies.extend(
+                scratch
+                    .living
+                    .iter()
+                    .filter(|(t, team)| t.id != id && !(teams && *team == player.team))
+                    .map(|(t, _)| *t),
+            );
             let view = BotView {
                 maze: &self.map.maze,
                 x: player.x,
@@ -104,20 +117,28 @@ impl World {
                 slots: &player.slots,
                 reloading: player.is_reloading(),
                 ready: can_fire && player.ready_to_fire(now),
-                enemies: &enemies,
-                health_pickups: &health_pickups,
+                enemies: &scratch.enemies,
+                health_pickups: &scratch.health,
+                grenades: player.grenades,
             };
             let action = brain.think(&view, dt as f32);
+            let from = (player.x, player.y);
+            let to = self.bot_step(id, from, (action.x, action.y));
 
-            let blocked = collides(&self.map.maze, action.x, action.y);
             if let Some(player) = self.players.get_mut(&id) {
                 player.bot = Some(brain);
-                if !blocked {
-                    (player.x, player.y) = (action.x, action.y);
+                if let Some((x, y)) = to {
+                    (player.x, player.y) = (x, y);
                     player.moved_at = now;
                 }
                 player.yaw = action.yaw;
                 player.pitch = action.pitch;
+                player.set_stance(action.stance, now);
+                player.lift = if action.stance.can_jump() {
+                    action.lift.clamp(0.0, MAX_JUMP_HEIGHT)
+                } else {
+                    0.0
+                };
             }
             if let Some(weapon) = action.switch_to {
                 self.switch_weapon(id, weapon, now);
@@ -125,9 +146,50 @@ impl World {
             if action.reload {
                 self.start_reload(id, now);
             }
-            if action.fire {
-                self.fire(id, action.yaw, action.pitch, now);
+            if action.throw {
+                self.throw(id, action.yaw, action.pitch, now);
+            } else if action.fire {
+                self.fire(id, action.yaw, action.pitch, None, now);
             }
         }
+        self.bot_scratch = scratch;
     }
+
+    /// Where a bot that wants to go `from` -> `to` ends up: walls stop it,
+    /// and so do other players, which it steers around - along one axis,
+    /// else sideways - instead of walking into them. None: it stays put.
+    pub(super) fn bot_step(&self, id: u32, from: (f32, f32), to: (f32, f32)) -> Option<(f32, f32)> {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        if dx.abs() + dy.abs() < 1e-6 {
+            return None;
+        }
+        let free = |at: (f32, f32)| {
+            !collides(&self.map.maze, at.0, at.1) && !self.blocked_by_player(id, at)
+        };
+        if free(to) {
+            return Some(to);
+        }
+        // Blocked by a wall alone: stay (the brain's own sliding already
+        // kept it off walls, so this is rare).
+        if collides(&self.map.maze, to.0, to.1) {
+            return None;
+        }
+        [
+            (to.0, from.1),
+            (from.0, to.1),
+            (from.0 - dy, from.1 + dx),
+            (from.0 + dy, from.1 - dx),
+        ]
+        .into_iter()
+        .find(|&at| free(at))
+    }
+}
+
+/// Buffers `update_bots` refills every tick instead of allocating.
+#[derive(Default)]
+pub(crate) struct BotScratch {
+    bots: Vec<u32>,
+    living: Vec<(Target, Team)>,
+    enemies: Vec<Target>,
+    health: Vec<(f32, f32)>,
 }

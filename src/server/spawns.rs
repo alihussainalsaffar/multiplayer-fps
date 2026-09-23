@@ -1,6 +1,7 @@
 //! Where players come back, and coming back.
 
-use crate::game::{GameMode, MatchPhase, MAX_HEALTH, SPAWN_PROTECTION};
+use crate::game::projectile::GRENADES_START;
+use crate::game::{GameMode, MatchPhase, Stance, MAX_HEALTH, SPAWN_PROTECTION};
 use crate::protocol::Event;
 
 use super::world::World;
@@ -71,10 +72,15 @@ impl World {
         player.respawn_at = None;
         player.overheal_drain = 0.0;
         player.moved_at = now;
+        player.stance = Stance::Stand;
+        player.prev_stance = Stance::Stand;
+        player.lift = 0.0;
+        player.grenades = GRENADES_START;
+        let yaw = player.yaw;
         if let Some(bot) = player.bot.as_mut() {
             bot.respawn();
         }
-        self.events.push(Event::Spawn { player: id, x, y }, now);
+        self.events.push(Event::Spawn { player: id, x, y, yaw }, now);
     }
 
     /// Bring back the dead whose wait is over. Nobody comes back while the
@@ -97,6 +103,9 @@ impl World {
     /// Everyone back at once, spread out: each is placed away from the ones
     /// already placed. For match and round starts.
     pub(super) fn respawn_everyone(&mut self, now: f64) {
+        // Everyone jumps to a new place at once: no shot fired from before
+        // may be traced against where they were.
+        self.history.clear();
         for player in self.players.values_mut() {
             player.alive = false;
         }

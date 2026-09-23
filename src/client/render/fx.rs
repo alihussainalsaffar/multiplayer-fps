@@ -285,8 +285,12 @@ fn beams(b: &mut Batches, view: &View, fx: &Effects) {
             // Skip the stretch right at the muzzle: from the shooter's eye it
             // would be a blur across the screen.
             let next = point(s);
-            if s > 0.25 {
-                let color = if i % 2 == 0 { color_a } else { color_b };
+            // A beam grazing the camera would draw its helix huge across the
+            // screen, so the coils nearest the lens fade out.
+            let near = near_fade(view, next, 0.15, 0.9);
+            if s > 0.25 && near > 0.0 {
+                let mut color = if i % 2 == 0 { color_a } else { color_b };
+                color[3] = (color[3] as f32 * near) as u8;
                 ribbon(
                     mesh,
                     prev,

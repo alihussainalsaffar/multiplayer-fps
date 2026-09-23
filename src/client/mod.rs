@@ -11,6 +11,7 @@ pub mod frame;
 pub mod hud;
 pub mod input;
 pub mod interp;
+pub mod lan;
 pub mod local;
 pub mod menu;
 pub mod net;

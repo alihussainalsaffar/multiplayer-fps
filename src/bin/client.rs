@@ -6,8 +6,8 @@ use std::io::{self, Write as _};
 
 use macroquad::prelude::*;
 
-use mfps::client::menu::{main_menu_frame, settings_screen_frame, MainChoice};
-use mfps::client::net::{connect, Connection};
+use mfps::client::menu::{settings_screen_frame, MainChoice, MainMenu, SettingsScreen};
+use mfps::client::net::{connect, Connection, LinkSim};
 use mfps::client::practice::{LocalServer, PracticeOptions};
 use mfps::client::session::{self, SessionOptions};
 use mfps::client::settings::{Settings, CHARACTER_SKINS};
@@ -20,6 +20,8 @@ struct Args {
     skin: Option<u8>,
     classic: bool,
     autoplay: bool,
+    /// A deliberately bad network, for trying out lag handling.
+    link: LinkSim,
 }
 
 fn main() {
@@ -36,7 +38,11 @@ fn main() {
     if args.gui {
         // The launcher draws inside the game window, so it opens straight away.
         let conf = window_conf("maze wars", &settings);
-        macroquad::Window::from_config(conf, gui_session(history, settings));
+        let options = SessionOptions {
+            autoplay: args.autoplay,
+            link: args.link,
+        };
+        macroquad::Window::from_config(conf, gui_session(history, settings, options));
         return;
     }
 
@@ -63,6 +69,7 @@ fn main() {
     let conf = window_conf(&format!("maze wars - {name}"), &settings);
     let options = SessionOptions {
         autoplay: args.autoplay,
+        link: args.link,
     };
     macroquad::Window::from_config(conf, play(connection, settings, options));
 }
@@ -79,6 +86,7 @@ fn parse_args() -> Args {
         skin: None,
         classic: false,
         autoplay: false,
+        link: LinkSim::default(),
     };
     let mut words = std::env::args().skip(1);
     while let Some(word) = words.next() {
@@ -86,6 +94,11 @@ fn parse_args() -> Args {
             "--gui" | "-g" => args.gui = true,
             "--classic" => args.classic = true,
             "--autoplay" => args.autoplay = true,
+            "--sim-lag" => args.link.lag_ms = number(words.next(), "--sim-lag", "milliseconds", 0.0, 2000.0) as u32,
+            "--sim-jitter" => {
+                args.link.jitter_ms = number(words.next(), "--sim-jitter", "milliseconds", 0.0, 1000.0) as u32;
+            }
+            "--sim-loss" => args.link.loss = number(words.next(), "--sim-loss", "a percentage", 0.0, 100.0) / 100.0,
             "--skin" | "-s" => {
                 args.skin = words
                     .next()
@@ -103,6 +116,9 @@ fn parse_args() -> Args {
                 println!("  --skin, -s     0 is the classic floating eyeball, 1..{CHARACTER_SKINS} a character");
                 println!("  --classic      draw the world as 1974-style glowing vector lines (F1 in game)");
                 println!("  --autoplay     the client plays itself (a demo; also used for testing)");
+                println!("  --sim-lag MS   add MS of delay each way, to try the game on a bad network");
+                println!("  --sim-jitter MS  vary that delay by up to MS (reorders datagrams)");
+                println!("  --sim-loss PCT   drop PCT percent of datagrams each way");
                 println!("  --help, -h     show this message");
                 println!();
                 println!("without --gui the address and name are asked on the console.");
@@ -117,6 +133,17 @@ fn parse_args() -> Args {
         }
     }
     args
+}
+
+/// A numeric flag value within `min..=max`, or exit with a clear message.
+fn number(value: Option<String>, flag: &str, what: &str, min: f32, max: f32) -> f32 {
+    value
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite() && (min..=max).contains(v))
+        .unwrap_or_else(|| {
+            eprintln!("{flag} expects {what} from {min} to {max}");
+            std::process::exit(1);
+        })
 }
 
 fn window_conf(title: &str, settings: &Settings) -> Conf {
@@ -194,11 +221,12 @@ fn console_login(history: &mut History) -> (String, String) {
 
 /// The `--gui` path: a main menu, then the game. Disconnecting (or a failed
 /// connection) comes back to the menu instead of ending the program.
-async fn gui_session(mut history: History, mut settings: Settings) {
-    let mut dragging = None;
+async fn gui_session(mut history: History, mut settings: Settings, options: SessionOptions) {
+    let mut main_menu = MainMenu::new();
+    let mut settings_screen = SettingsScreen::new();
     loop {
         let choice = loop {
-            if let Some(choice) = main_menu_frame(get_time() as f32) {
+            if let Some(choice) = main_menu.frame(get_time() as f32) {
                 break choice;
             }
             next_frame().await;
@@ -209,7 +237,7 @@ async fn gui_session(mut history: History, mut settings: Settings) {
         match choice {
             MainChoice::Quit => std::process::exit(0),
             MainChoice::Settings => loop {
-                if settings_screen_frame(&mut settings, &mut dragging) {
+                if settings_screen_frame(&mut settings, &mut settings_screen) {
                     next_frame().await;
                     break;
                 }
@@ -221,18 +249,18 @@ async fn gui_session(mut history: History, mut settings: Settings) {
                 };
                 settings.name.clone_from(&launch.name);
                 settings.save();
-                join(&launch.address, &mut settings).await;
+                join(&launch.address, &mut settings, options).await;
             }
             MainChoice::Practice => {
                 status_frame("starting a practice server ...").await;
-                let options = PracticeOptions::default();
-                match LocalServer::start(&options) {
+                let practice = PracticeOptions::default();
+                match LocalServer::start(&practice) {
                     Ok(mut server) => {
                         if settings.name.is_empty() {
                             settings.name = "player".into();
                         }
                         let address = server.address.clone();
-                        join(&address, &mut settings).await;
+                        join(&address, &mut settings, options).await;
                         server.stop();
                     }
                     Err(error) => message_screen("cannot start a practice game", &error).await,
@@ -243,14 +271,14 @@ async fn gui_session(mut history: History, mut settings: Settings) {
 }
 
 /// Connect and play until the player disconnects. Quitting ends the program.
-async fn join(address: &str, settings: &mut Settings) {
+async fn join(address: &str, settings: &mut Settings, options: SessionOptions) {
     status_frame(&format!("connecting to {address} ...")).await;
     // A freshly started practice server may need a moment to open its port;
     // connect() retries for several seconds, which covers it.
     let name = settings.name.clone();
     match connect(address, &name, settings.skin) {
         Ok(connection) => {
-            if let session::Exit::Quit = session::run(connection, settings, SessionOptions::default()).await {
+            if let session::Exit::Quit = session::run(connection, settings, options).await {
                 std::process::exit(0);
             }
         }

@@ -308,9 +308,13 @@ pub struct PadInfo {
 
 /// Guess the face-button style from a pad's name.
 pub fn style_for_name(name: &str) -> PadStyle {
-    let lower = name.to_ascii_lowercase();
-    let sony = ["dualshock", "dualsense", "playstation", "ps3", "ps4", "ps5", "sony", "wireless controller"];
-    if sony.iter().any(|s| lower.contains(s)) {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.contains("xbox") || lower.contains("xinput") {
+        return PadStyle::Xbox;
+    }
+    let sony = ["dualshock", "dualsense", "playstation", "ps3", "ps4", "ps5", "sony"];
+    // A DualShock 4 on its own calls itself just "Wireless Controller".
+    if sony.iter().any(|s| lower.contains(s)) || lower == "wireless controller" {
         PadStyle::PlayStation
     } else {
         PadStyle::Xbox
@@ -328,6 +332,8 @@ struct Hub {
 }
 
 thread_local! {
+    // Already const: clippy 1.94 misreads the `const {}` form as missing.
+    #[allow(clippy::missing_const_for_thread_local)]
     static HUB: RefCell<Option<Hub>> = const { RefCell::new(None) };
 }
 
@@ -344,10 +350,8 @@ fn with_hub<R>(f: impl FnOnce(&mut Hub) -> R) -> R {
 }
 
 fn clock() -> f64 {
-    thread_local! {
-        static START: std::time::Instant = std::time::Instant::now();
-    }
-    START.with(|s| s.elapsed().as_secs_f64())
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
 
 /// Seconds on the clock the edges and notices use.
@@ -674,6 +678,8 @@ mod tests {
     fn sony_pads_get_playstation_names() {
         assert_eq!(style_for_name("Sony DualSense Wireless Controller"), PadStyle::PlayStation);
         assert_eq!(style_for_name("Xbox Series X Controller"), PadStyle::Xbox);
+        assert_eq!(style_for_name("Xbox Wireless Controller"), PadStyle::Xbox);
+        assert_eq!(style_for_name("Wireless Controller"), PadStyle::PlayStation);
         assert_eq!(style_for_name("XInput Controller 1"), PadStyle::Xbox);
     }
 }

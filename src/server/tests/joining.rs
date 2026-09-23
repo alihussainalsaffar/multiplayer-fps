@@ -133,6 +133,7 @@ fn messages_from_strangers_are_ignored() {
     let out = w.handle(
         addr(9),
         ClientMessage::Fire {
+            view_ms: 0,
             yaw: 0.0,
             pitch: 0.0,
         },

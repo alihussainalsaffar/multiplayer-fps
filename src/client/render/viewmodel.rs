@@ -15,10 +15,12 @@ use macroquad::prelude::*;
 
 use crate::client::state::LocalPlayer;
 use crate::game::weapons::aim_dir;
-use crate::game::Weapon;
+use crate::game::{Stance, Weapon, EYE_HEIGHT};
 
 /// Nothing of the viewmodel may be further than this from the eye.
 pub const REACH: f32 = 0.2;
+/// Seconds the gun spends ducked out of the way of a grenade throw.
+pub const THROW_FLICK: f32 = 0.45;
 
 /// How one weapon sits in view, from its model's raw OBJ coordinates.
 #[derive(Clone, Copy, Debug)]
@@ -146,6 +148,33 @@ pub fn view_pose(me: &LocalPlayer, sway: Sway, time: f32) -> Mat4 {
     pitch += r * 0.16 * l.kick;
     roll -= r * 0.04 * l.kick;
 
+    // Stance: from standing (0) through a crouch to prone (1), read off the
+    // eased eye height so the gun glides with the camera. Lying down it
+    // sits lower and cants over, resting on its side.
+    let down =
+        ((EYE_HEIGHT - me.eye_height) / (EYE_HEIGHT - Stance::Prone.eye_height())).clamp(0.0, 1.0);
+    offset.y -= down * 0.012;
+    offset.x -= down * 0.006;
+    roll += down * down * 0.22;
+
+    // A jump: the gun lags the body, dipping on the way up and floating up
+    // as it falls.
+    let lag = (me.vertical_speed * 0.004).clamp(-0.012, 0.012);
+    offset.y -= lag;
+    pitch -= lag * 3.0;
+
+    // Throwing a grenade: the gun ducks down and out of the way of the
+    // throwing arm, then comes back up.
+    if me.since_throw < THROW_FLICK {
+        let k = (me.since_throw / THROW_FLICK).clamp(0.0, 1.0);
+        let d = (k * std::f32::consts::PI).sin() * (1.0 - k * 0.3);
+        offset.y -= d * 0.035;
+        offset.x += d * 0.01;
+        offset.z += d * 0.01;
+        pitch -= d * 0.55;
+        roll -= d * 0.4;
+    }
+
     // Lowering moves also draw the gun back a little, so it drops out of
     // frame the way a gun held close would.
 
@@ -250,16 +279,27 @@ mod tests {
                 for reload in [None, Some(0.1), Some(0.5), Some(0.62), Some(0.9)] {
                     for raise in [None, Some(0.0), Some(0.5)] {
                         for phase in [0.0, 1.57, 3.14, 4.71] {
-                            let mut me = LocalPlayer::new(3.5, 3.5);
-                            me.weapon = weapon;
-                            me.recoil = recoil;
-                            me.reload = reload;
-                            me.raise = raise;
-                            me.walk_phase = phase;
-                            me.speed = 1.0;
-                            me.yaw = 0.7;
-                            me.pitch = -0.4;
-                            out.push(me);
+                            for (stance, throw, vertical) in [
+                                (Stance::Stand, 10.0, 0.0),
+                                (Stance::Crouch, 0.2, 3.0),
+                                (Stance::Prone, 0.1, -6.0),
+                                (Stance::Stand, 0.3, 4.0),
+                            ] {
+                                let mut me = LocalPlayer::new(3.5, 3.5);
+                                me.weapon = weapon;
+                                me.recoil = recoil;
+                                me.reload = reload;
+                                me.raise = raise;
+                                me.walk_phase = phase;
+                                me.speed = 1.0;
+                                me.yaw = 0.7;
+                                me.pitch = -0.4;
+                                me.stance = stance;
+                                me.eye_height = stance.eye_height();
+                                me.since_throw = throw;
+                                me.vertical_speed = vertical;
+                                out.push(me);
+                            }
                         }
                     }
                 }

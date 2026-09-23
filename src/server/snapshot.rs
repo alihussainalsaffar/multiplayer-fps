@@ -16,7 +16,12 @@ impl World {
             team_score: self.team_score(),
             players: self.players.values().map(|p| p.snap(now)).collect(),
             pickups: self.pickups_available(),
-            rockets: self.rockets.iter().map(|r| r.snap()).collect(),
+            rockets: self
+                .rockets
+                .iter()
+                .map(|r| r.snap())
+                .chain(self.grenades.iter().map(|g| g.snap()))
+                .collect(),
             events: self.events.recent(now),
         }
     }

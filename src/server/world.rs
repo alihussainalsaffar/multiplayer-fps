@@ -3,18 +3,27 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 
-use crate::game::movement::{collides, plausible_step};
+use crate::game::movement::{collides, plausible_step_scaled};
 use crate::game::rng::Rng;
-use crate::game::{GameMode, Map, MatchPhase, Team};
-use crate::protocol::{ClientMessage, Event, ServerMessage, MAX_PLAYERS, PROTOCOL_VERSION};
+use crate::game::trace::Target;
+use crate::game::{GameMode, Map, MatchPhase, Stance, Team, MAX_JUMP_HEIGHT, PLAYER_RADIUS};
+use crate::protocol::{
+    ClientMessage, Event, ServerInfo, ServerMessage, MAX_PLAYERS, PROTOCOL_VERSION,
+};
 
+use super::bots::BotScratch;
 use super::events::EventLog;
+use super::grenades::LiveGrenade;
+use super::history::History;
 use super::player::Player;
 use super::rockets::Rocket;
 use super::{
     Config, Outgoing, CHAT_INTERVAL, CHAT_MAX_CHARS, CLIENT_TIMEOUT, MAX_DT, MAX_PITCH,
-    NAME_MAX_CHARS, SNAPSHOT_INTERVAL,
+    NAME_MAX_CHARS, SNAPSHOT_INTERVAL, STANCE_GRACE,
 };
+
+/// Two players closer than this overlap: two body radii.
+pub(crate) const PERSONAL_SPACE: f32 = 2.0 * PLAYER_RADIUS;
 
 pub struct World {
     pub(super) map: Map,
@@ -28,7 +37,14 @@ pub struct World {
     pub(super) next_id: u32,
     pub(super) rng: Rng,
     pub(super) rockets: Vec<Rocket>,
+    pub(super) grenades: Vec<LiveGrenade>,
+    /// Next projectile id, rockets and grenades alike.
     pub(super) next_rocket: u32,
+    /// Everyone's pose over the last second, for lag compensation.
+    pub(super) history: History,
+    /// Reused for every shot, so tracing one does not allocate.
+    pub(super) targets: Vec<Target>,
+    pub(super) bot_scratch: BotScratch,
     /// Per map pickup spot: None while it is there, Some(time) it comes back.
     pub(super) pickup_back: Vec<Option<f64>>,
     pub(super) events: EventLog,
@@ -60,7 +76,11 @@ impl World {
             next_id: 1,
             rng: Rng::new(seed),
             rockets: Vec::new(),
+            grenades: Vec::new(),
             next_rocket: 1,
+            history: History::new(),
+            targets: Vec::with_capacity(MAX_PLAYERS),
+            bot_scratch: BotScratch::default(),
             pickup_back: vec![None; pickups],
             events: EventLog::new(),
             phase: MatchPhase::Warmup,
@@ -118,6 +138,11 @@ impl World {
                 self.outbox
                     .push(Outgoing::To(from, ServerMessage::Pong { stamp }));
             }
+            // A LAN browser asking who is out there: one small datagram back.
+            (ClientMessage::Discover, _) => {
+                let info = self.info();
+                self.outbox.push(Outgoing::To(from, ServerMessage::Info(info)));
+            }
             // Strangers only ever get to say JOIN.
             (_, None) => {}
             (
@@ -127,17 +152,24 @@ impl World {
                     y,
                     yaw,
                     pitch,
+                    stance,
+                    lift,
                 },
                 Some(id),
-            ) => self.moved(id, seq, (x, y), (yaw, pitch), now),
-            (ClientMessage::Fire { yaw, pitch }, Some(id)) => {
-                self.fire(id, yaw, pitch, now);
+            ) => self.moved(id, seq, (x, y), (yaw, pitch), (stance, lift), now),
+            (ClientMessage::Throw { yaw, pitch }, Some(id)) => {
+                self.throw(id, yaw, pitch, now);
+            }
+            (ClientMessage::Fire { yaw, pitch, view_ms }, Some(id)) => {
+                // 0: the client has no snapshot yet, so no idea of our clock.
+                let view = (view_ms != 0).then_some(view_ms as f64 / 1000.0);
+                self.fire(id, yaw, pitch, view, now);
             }
             (ClientMessage::Switch { weapon }, Some(id)) => self.switch_weapon(id, weapon, now),
             (ClientMessage::Reload, Some(id)) => {
                 self.start_reload(id, now);
             }
-            (ClientMessage::Chat { text }, Some(id)) => self.chat(id, &text, now),
+            (ClientMessage::Chat { team, text }, Some(id)) => self.chat(id, team, &text, now),
             (ClientMessage::Bye, Some(id)) => self.remove_player(id, "left", now),
         }
         std::mem::take(&mut self.outbox)
@@ -154,9 +186,16 @@ impl World {
         self.update_timers(now, dt);
         self.update_bots(now, dt);
         self.update_rockets(now, dt);
+        self.update_grenades(now, dt);
         self.update_pickups(now);
         self.update_respawns(now);
         self.update_match(now);
+        // Where everyone is as this tick's snapshot shows them: the timeline
+        // a FIRE's view time refers to.
+        self.history.record(
+            now,
+            self.players.values().filter(|p| p.alive).map(|p| p.target()),
+        );
 
         // The epsilon keeps a 60 Hz tick landing on every other step despite
         // float drift in the sums.
@@ -318,8 +357,18 @@ impl World {
     }
 
     /// A POS from a client: accepted only if it is newer than the last one,
-    /// the player is alive, and it is somewhere a player could have walked to.
-    fn moved(&mut self, id: u32, seq: u32, (x, y): (f32, f32), (yaw, pitch): (f32, f32), now: f64) {
+    /// the player is alive, and it is somewhere a player could have walked to
+    /// in their stance, without walking into someone.
+    fn moved(
+        &mut self,
+        id: u32,
+        seq: u32,
+        (x, y): (f32, f32),
+        (yaw, pitch): (f32, f32),
+        (stance, lift): (Stance, f32),
+        now: f64,
+    ) {
+        let blocked = self.blocked_by_player(id, (x, y));
         let maze = &self.map.maze;
         let Some(player) = self.players.get_mut(&id) else {
             return;
@@ -330,10 +379,24 @@ impl World {
         // The aim is harmless to accept even when the position is not.
         player.yaw = yaw;
         player.pitch = pitch.clamp(-MAX_PITCH, MAX_PITCH);
-        if maze.is_wall(x.floor() as i32, y.floor() as i32) || collides(maze, x, y) {
+        player.set_stance(stance, now);
+        // Nobody jumps higher than the jump allows, or from prone.
+        player.lift = if stance.can_jump() {
+            lift.clamp(0.0, MAX_JUMP_HEIGHT)
+        } else {
+            0.0
+        };
+        if maze.is_wall(x.floor() as i32, y.floor() as i32) || collides(maze, x, y) || blocked {
             return;
         }
-        if !plausible_step((player.x, player.y), (x, y), (now - player.moved_at) as f32) {
+        // Just after a stance change the step may have been walked partly in
+        // the old one: allow the faster of the two for a moment.
+        let mut speed = stance.speed();
+        if now - player.stance_changed < STANCE_GRACE {
+            speed = speed.max(player.prev_stance.speed());
+        }
+        let elapsed = (now - player.moved_at) as f32;
+        if !plausible_step_scaled((player.x, player.y), (x, y), elapsed, speed) {
             return;
         }
         (player.x, player.y) = (x, y);
@@ -341,7 +404,38 @@ impl World {
         player.moved_at = now;
     }
 
-    fn chat(&mut self, id: u32, text: &str, now: f64) {
+    /// Would moving `id` to `to` walk them into another living player?
+    /// Soft: someone already overlapping another (spawned on them, or pushed
+    /// there by lag) may move freely until they are apart, so nobody sticks.
+    pub(super) fn blocked_by_player(&self, id: u32, to: (f32, f32)) -> bool {
+        let Some(me) = self.players.get(&id) else {
+            return false;
+        };
+        let reach = PERSONAL_SPACE * PERSONAL_SPACE;
+        let apart = |a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+            dx * dx + dy * dy >= reach
+        };
+        self.players.values().any(|other| {
+            other.id != id
+                && other.alive
+                && !apart(to, (other.x, other.y))
+                && apart((me.x, me.y), (other.x, other.y))
+        })
+    }
+
+    /// What a LAN browser shows for this server.
+    pub fn info(&self) -> ServerInfo {
+        ServerInfo {
+            protocol: PROTOCOL_VERSION,
+            mode: self.config.mode,
+            players: self.players.values().filter(|p| !p.is_bot()).count() as u32,
+            max_players: MAX_PLAYERS as u32,
+            map_name: self.map.name.clone(),
+        }
+    }
+
+    fn chat(&mut self, id: u32, team: bool, text: &str, now: f64) {
         let Some(player) = self.players.get_mut(&id) else {
             return;
         };
@@ -359,7 +453,16 @@ impl World {
             return;
         }
         player.last_chat = now;
-        self.log.push(format!("chat: {}: {text}", player.name));
-        self.events.push(Event::Chat { player: id, text }, now);
+        // Team chat only means something with teams; everywhere else it is
+        // everyone's. Snapshots go to all alike: clients hide other teams'.
+        let team = team && self.config.mode.has_teams();
+        let channel = match (team, player.team) {
+            (true, Team::Red) => " (team red)",
+            (true, Team::Blue) => " (team blue)",
+            (true, Team::None) => " (team)",
+            (false, _) => "",
+        };
+        self.log.push(format!("chat{channel}: {}: {text}", player.name));
+        self.events.push(Event::Chat { player: id, team, text }, now);
     }
 }

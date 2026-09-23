@@ -22,13 +22,30 @@ pub enum Zone {
     Head,
 }
 
-/// A player as the tracer sees them: an id and where they stand.
+/// A player as the tracer sees them: an id, where they stand and how.
 #[derive(Debug, Clone, Copy)]
 pub struct Target {
     pub id: u32,
     /// Maze coordinates: world x and world z.
     pub x: f32,
     pub y: f32,
+    /// Standing, crouched or prone: the hitbox shrinks with it.
+    pub stance: Stance,
+    /// Feet above the floor, mid-jump.
+    pub lift: f32,
+}
+
+impl Target {
+    /// Someone standing on the floor at (x, y).
+    pub fn standing(id: u32, x: f32, y: f32) -> Target {
+        Target {
+            id,
+            x,
+            y,
+            stance: Stance::Stand,
+            lift: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -164,7 +181,8 @@ pub fn ray_player_posed(
 }
 
 /// Fire one ray: walls stop it, players are collected in order. Without
-/// `pierce` the first player also stops it.
+/// `pierce` the first player also stops it. Each target is traced in its own
+/// stance and lift.
 pub fn trace(
     maze: &Maze,
     origin: Vec3,
@@ -179,7 +197,7 @@ pub fn trace(
         .iter()
         .filter(|t| t.id != shooter)
         .filter_map(|t| {
-            ray_player(origin, dir, t.x, t.y)
+            ray_player_posed(origin, dir, t.x, t.y, t.lift, t.stance)
                 .filter(|&(distance, _)| distance <= wall)
                 .map(|(distance, zone)| Hit {
                     id: t.id,
@@ -353,7 +371,7 @@ mod tests {
     fn a_wall_between_shooter_and_target_blocks_the_hit() {
         let mut maze = corridor();
         maze.set_wall(4, 1, true);
-        let targets = [Target { id: 2, x: 6.5, y: 1.5 }];
+        let targets = [Target::standing(2, 6.5, 1.5)];
         let shot = trace(&maze, eye(1.5, 1.5), aim_dir(0.0, -0.05), 40.0, &targets, 1, false);
         assert!(shot.hits.is_empty());
         assert!((shot.distance - 2.5).abs() < 0.1);
@@ -363,8 +381,8 @@ mod tests {
     fn a_normal_shot_stops_at_the_first_player_and_a_piercing_one_does_not() {
         let maze = corridor();
         let targets = [
-            Target { id: 3, x: 7.5, y: 1.5 },
-            Target { id: 2, x: 4.5, y: 1.5 },
+            Target::standing(3, 7.5, 1.5),
+            Target::standing(2, 4.5, 1.5),
         ];
         let dir = aim_dir(0.0, -0.05);
         let normal = trace(&maze, eye(1.5, 1.5), dir, 40.0, &targets, 1, false);
@@ -378,9 +396,24 @@ mod tests {
     }
 
     #[test]
+    fn trace_sees_each_target_in_its_own_stance() {
+        let maze = corridor();
+        let from = vec3(1.5, 0.66, 1.5);
+        let dir = aim_dir(0.0, 0.0);
+        let prone = Target {
+            stance: Stance::Prone,
+            ..Target::standing(2, 4.5, 1.5)
+        };
+        let standing = Target::standing(3, 7.5, 1.5);
+        let shot = trace(&maze, from, dir, 40.0, &[prone, standing], 1, false);
+        let ids: Vec<u32> = shot.hits.iter().map(|h| h.id).collect();
+        assert_eq!(ids, vec![3], "the shot passes over the prone player");
+    }
+
+    #[test]
     fn nobody_can_shoot_themselves() {
         let maze = corridor();
-        let targets = [Target { id: 1, x: 1.5, y: 1.5 }];
+        let targets = [Target::standing(1, 1.5, 1.5)];
         let shot = trace(&maze, eye(1.5, 1.5), aim_dir(0.0, -1.2), 40.0, &targets, 1, true);
         assert!(shot.hits.is_empty());
     }

@@ -132,7 +132,7 @@ fn a_kill_scores_and_the_victim_comes_back_protected_with_a_fresh_loadout() {
     shoot_at(&mut w, shooter, target, BODY, now);
     let seen = events(&mut w, now);
     assert!(seen.iter().any(|e| matches!(e,
-        Event::Kill { killer, victim, weapon: Weapon::Pistol, headshot: false }
+        Event::Kill { killer, victim, weapon: Weapon::Pistol, headshot: false, .. }
             if *killer == shooter && *victim == target)));
     assert_eq!(w.players[&shooter].frags, 1);
     assert_eq!(w.players[&target].deaths, 1);
@@ -166,7 +166,7 @@ fn a_kill_scores_and_the_victim_comes_back_protected_with_a_fresh_loadout() {
         )
     );
     assert!(snap.events.iter().any(|e| matches!(e.event,
-        Event::Spawn { player, x, y } if player == target && (x, y) == (12.5, 5.5))));
+        Event::Spawn { player, x, y, .. } if player == target && (x, y) == (12.5, 5.5))));
 
     // Spawn protection: shots do nothing until it runs out.
     let t = back + 0.1;
@@ -358,4 +358,53 @@ fn nobody_fires_while_the_results_are_up() {
     let (mut w, shooter, target, now) = duel();
     w.phase = MatchPhase::Ended;
     assert!(shots(&shoot_at(&mut w, shooter, target, BODY, now)).is_empty());
+}
+
+#[test]
+fn a_shot_at_standing_head_height_misses_a_prone_target_and_hits_a_standing_one() {
+    use crate::game::Stance;
+    let (mut w, shooter, target, now) = duel();
+    w.players.get_mut(&target).unwrap().stance = Stance::Prone;
+    shoot_at(&mut w, shooter, target, HEAD, now);
+    assert_eq!(health(&w, target), MAX_HEALTH, "over the prone body");
+    assert!(hits(&events(&mut w, now)).is_empty());
+
+    w.players.get_mut(&target).unwrap().stance = Stance::Stand;
+    let later = now + 1.0;
+    shoot_at(&mut w, shooter, target, HEAD, later);
+    assert!(health(&w, target) < MAX_HEALTH, "the same shot finds a standing head");
+    assert!(hits(&events(&mut w, later)).iter().any(|h| h.3), "a headshot");
+}
+
+#[test]
+fn a_jumping_target_is_hit_higher_up() {
+    let (mut w, shooter, target, now) = duel();
+    // Just over the top of a standing head.
+    let over = HEAD + crate::game::trace::HEAD_RADIUS + 0.05;
+    shoot_at(&mut w, shooter, target, over, now);
+    assert_eq!(health(&w, target), MAX_HEALTH);
+    w.players.get_mut(&target).unwrap().lift = 0.3;
+    shoot_at(&mut w, shooter, target, over, now + 1.0);
+    assert!(health(&w, target) < MAX_HEALTH, "mid-jump the head is up there");
+}
+
+#[test]
+fn shots_leave_from_the_shooters_real_eye() {
+    use crate::game::Stance;
+    let (mut w, shooter, target, now) = duel();
+    let mut t = now;
+    for (stance, lift, height) in [
+        (Stance::Crouch, 0.0, Stance::Crouch.eye_height()),
+        (Stance::Prone, 0.0, Stance::Prone.eye_height()),
+        (Stance::Stand, 0.3, EYE_HEIGHT + 0.3),
+    ] {
+        {
+            let p = w.players.get_mut(&shooter).unwrap();
+            (p.stance, p.lift) = (stance, lift);
+        }
+        let fired = shots(&shoot_at(&mut w, shooter, target, BODY, t));
+        assert_eq!(fired.len(), 1);
+        assert!((fired[0].origin.1 - height).abs() < 1e-5, "{stance:?}: {:?}", fired[0].origin);
+        t += 1.0;
+    }
 }

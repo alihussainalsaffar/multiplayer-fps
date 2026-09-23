@@ -29,6 +29,7 @@ fn fire_at_pillar(w: &mut World, shooter: u32, now: f64) -> Vec<Outgoing> {
     w.handle(
         from,
         ClientMessage::Fire {
+            view_ms: 0,
             yaw: 0.0,
             pitch: 0.0,
         },
@@ -138,4 +139,32 @@ fn blowing_yourself_up_costs_a_frag() {
     assert_eq!(w.players[&ids[0]].frags, -1);
     assert!(events(&mut w, now + 0.3).iter().any(|e| matches!(e,
         Event::Kill { killer, victim, weapon: Weapon::Rocket, .. } if *killer == ids[0] && *victim == ids[0])));
+}
+
+#[test]
+fn a_rocket_flies_over_a_prone_player_and_on_into_the_wall() {
+    let (mut w, ids, now) = rocketeer(2);
+    let victim = ids[1];
+    place(&mut w, victim, 5.0, 3.5);
+    w.players.get_mut(&victim).unwrap().stance = crate::game::Stance::Prone;
+    fire_at_pillar(&mut w, ids[0], now);
+    run(&mut w, now, now + 0.6);
+    let blasts = explosions(&events(&mut w, now + 0.6));
+    assert_eq!(blasts.len(), 1);
+    assert!((blasts[0].0 - 7.0).abs() < 0.05, "went off on the wall: {blasts:?}");
+    let lost = MAX_HEALTH - health(&w, victim);
+    assert!(
+        lost < Weapon::Rocket.spec().damage,
+        "only splash, no direct hit: lost {lost}"
+    );
+}
+
+#[test]
+fn a_crouching_rocketeer_launches_from_the_crouching_eye() {
+    let (mut w, ids, now) = rocketeer(2);
+    w.players.get_mut(&ids[0]).unwrap().stance = crate::game::Stance::Crouch;
+    fire_at_pillar(&mut w, ids[0], now);
+    let snap = w.snapshot(now);
+    assert_eq!(snap.rockets.len(), 1);
+    assert!((snap.rockets[0].y - crate::game::Stance::Crouch.eye_height()).abs() < 1e-4);
 }

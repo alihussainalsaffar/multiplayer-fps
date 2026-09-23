@@ -7,16 +7,29 @@
 //! off the group bounds rather than hard-coded, so a re-exported model with
 //! different proportions still bends in the right places.
 //!
+//! The one exception is the knee. A crouch needs a leg that folds, so each
+//! leg is cut in two at build time and the shin below the cut gets a seventh
+//! and eighth matrix of its own. Standing, the knees stay straight and the
+//! leg is still one rigid piece.
+//!
 //! Model space conventions, shared with the rest of the game: Y is up, the
 //! character faces -Z, so its own right is +X. A positive rotation about X
 //! swings a hanging limb forward (towards -Z) and tilts the face up; the
 //! tests pin both down rather than trusting this comment.
+//!
+//! Every stance is a set of joint angles, and a blend between stances is a
+//! blend of angles, so a stance change the client eases in is a smooth
+//! movement. After the joints are posed the whole body is dropped (or
+//! raised) until its lowest point touches the floor: that one rule keeps the
+//! feet planted in a walk, a crouch and a waddle, lays a prone body on its
+//! belly and a dead one on its back, without per-pose height tables.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use macroquad::models::Mesh;
+use macroquad::models::{Mesh, Vertex};
 use macroquad::prelude::*;
 
+use crate::game::{Stance, PLAYER_HEIGHT};
 use crate::mesh3d::Model;
 use crate::obj;
 
@@ -53,29 +66,42 @@ impl Part {
             Part::Head => "head",
         }
     }
+
+    /// Which of the two knees this part has, if it is a leg.
+    fn leg(self) -> Option<usize> {
+        match self {
+            Part::LegLeft => Some(0),
+            Part::LegRight => Some(1),
+            _ => None,
+        }
+    }
+}
+
+const fn deg(degrees: f32) -> f32 {
+    degrees * PI / 180.0
 }
 
 /// Leg swing either side of vertical at full run speed.
-const LEG_SWING: f32 = 35.0 * PI / 180.0;
+const LEG_SWING: f32 = deg(35.0);
 /// Arm counter-swing at full speed. The gun arm is always aiming, so only
 /// the support arm swings, and only by `SUPPORT_SWING_SHARE` of this: it is
 /// holding the gun too.
-const ARM_SWING: f32 = 25.0 * PI / 180.0;
+const ARM_SWING: f32 = deg(25.0);
 const SUPPORT_SWING_SHARE: f32 = 0.3;
 /// How far the gun arm is raised from hanging. A touch under a right angle
 /// reads as a relaxed aim rather than a salute; the hand frame undoes it, so
 /// the gun itself still points exactly along the aim.
-const AIM_RAISE: f32 = 85.0 * PI / 180.0;
+const AIM_RAISE: f32 = deg(85.0);
 /// The support arm reaches forward a little less than the gun arm ...
-const SUPPORT_RAISE: f32 = 70.0 * PI / 180.0;
+const SUPPORT_RAISE: f32 = deg(70.0);
 /// ... and turns in across the chest towards the gun.
-const SUPPORT_TURN_IN: f32 = 25.0 * PI / 180.0;
+const SUPPORT_TURN_IN: f32 = deg(25.0);
 /// Past these the arms would pass through the head or the legs.
-const ARM_PITCH_LIMIT: f32 = 60.0 * PI / 180.0;
-const HEAD_PITCH_LIMIT: f32 = 35.0 * PI / 180.0;
+const ARM_PITCH_LIMIT: f32 = deg(60.0);
+const HEAD_PITCH_LIMIT: f32 = deg(35.0);
 /// Gun arm kick at full recoil, and how far the shoulder is shoved back, as a
 /// fraction of height.
-const RECOIL_KICK: f32 = 14.0 * PI / 180.0;
+const RECOIL_KICK: f32 = deg(14.0);
 const RECOIL_SHOVE: f32 = 0.012;
 /// Idle breathing: amplitude as a fraction of height (a few millimetres on a
 /// person), and rate in radians per second (about one breath in four).
@@ -85,33 +111,100 @@ const BREATH_RATE: f32 = 1.6;
 const FALL: f32 = FRAC_PI_2;
 /// Where the arms end up once fallen: thrown up past the head, nearly in
 /// line with the body so the corpse lies flat instead of reaching up.
-const DEATH_ARM: f32 = 165.0 * PI / 180.0;
+const DEATH_ARM: f32 = deg(165.0);
 /// Amplitude of the arm flail while falling.
-const FLAIL: f32 = 18.0 * PI / 180.0;
+const FLAIL: f32 = deg(18.0);
 /// Grip height above the bottom of the hanging arm, as a fraction of the
 /// arm's length: the fist, not the fingertips.
 const GRIP: f32 = 0.12;
+
+/// Where the knee is, as a fraction of the leg down from the hip.
+const KNEE_AT: f32 = 0.5;
+
+/// The full crouch, before it is scaled to fit the hitbox: the thigh swings
+/// forward to about level, the shin tips back from vertical (so the knee is
+/// ahead of the foot and the heel comes up), and the back leans in. The
+/// build solves one depth factor for all three so the head lands where
+/// `Stance::Crouch` says it is.
+const CROUCH_THIGH: f32 = deg(88.0);
+const CROUCH_SHIN: f32 = deg(38.0);
+const CROUCH_LEAN: f32 = deg(26.0);
+/// Leg swing of a crouched walk: a short shuffle, not a stride. The leg that
+/// swings back also sinks into its knee, which keeps the waddle low instead
+/// of vaulting the body over the planted foot.
+const CROUCH_SWING: f32 = deg(16.0);
+const CROUCH_SINK: f32 = deg(24.0);
+
+/// Lying on the belly the legs tip down a touch, so the toes rest on the
+/// floor rather than the legs floating over the thicker chest.
+const PRONE_LEG: f32 = deg(4.0);
+/// Where the arms point prone, measured like `AIM_RAISE` from hanging in the
+/// world: the gun arm near level, the support arm a little lower, turned in
+/// towards the gun along the floor.
+const PRONE_AIM_RAISE: f32 = deg(94.0);
+const PRONE_SUPPORT_RAISE: f32 = deg(88.0);
+const PRONE_TURN_IN: f32 = deg(12.0);
+/// Prone, the aim only nods the head, arms and gun: this share of the pitch,
+/// and no further than the limit.
+const PRONE_PITCH_SHARE: f32 = 0.5;
+const PRONE_PITCH_LIMIT: f32 = deg(12.0);
+/// A prone body goes limp face down, arms out in front along the floor.
+const PRONE_DEATH_ARM: f32 = deg(172.0);
+/// Crawling: each knee in turn draws up and out, the arms take turns to
+/// reach, by these angles and this fraction of height.
+const CRAWL_KNEE: f32 = deg(40.0);
+const CRAWL_SPLAY: f32 = deg(14.0);
+const CRAWL_ARM: f32 = deg(6.0);
+const CRAWL_REACH: f32 = 0.03;
+
+/// Mid-jump the legs tuck, fully once the feet are this fraction of the
+/// height off the floor: the thighs come up and the knees fold. The arms
+/// rise a little for balance (the gun still aims true).
+const TUCK_AT: f32 = 0.2;
+const TUCK_THIGH: f32 = deg(50.0);
+const TUCK_KNEE: f32 = deg(95.0);
+const TUCK_ARMS: f32 = deg(10.0);
+
+/// Crouch and prone targets are taken from the gameplay stances, which are
+/// in metres for a `PLAYER_HEIGHT` player; a rig of another height scales
+/// them the same way the model itself is scaled.
+fn stance_height(stance_metres: f32, height: f32) -> f32 {
+    stance_metres / PLAYER_HEIGHT * height
+}
 
 /// A character split into parts, normalised so it stands on y = 0, is centred
 /// on x/z, is exactly `height` tall and faces -Z (the convention everything
 /// in this game uses). Each part carries the joint it rotates about.
 pub struct HumanoidRig {
-    /// Indexed by `Part as usize`.
+    /// Indexed by `Part as usize`. Each leg is cut at the knee: its thigh's
+    /// vertices come first, then its shin's.
     pub parts: [Model; PART_COUNT],
     /// Hip for legs, shoulder for arms, neck for head, waist for torso.
     pub joints: [Vec3; PART_COUNT],
     pub height: f32,
     /// Right-hand grip point with the arm hanging at rest.
     grip: Vec3,
-    /// Hip to sole, and half the sole's front-to-back depth: together they
-    /// say how low a swung leg reaches, which sets the walk bob.
-    leg_length: f32,
-    sole_half_depth: f32,
+    /// The two halves of each leg (left, right), drawn with their own
+    /// transforms, and the knee each shin hinges about: the front of the
+    /// cut, so the kneecap stays closed and the fold is inside the leg.
+    thighs: [Model; 2],
+    shins: [Model; 2],
+    knees: [Vec3; 2],
     /// Back of the heels: the pivot the body topples over when it dies.
     heel: Vec3,
-    /// Lift applied at full death so the lying body rests on the floor
-    /// exactly. Measured once at build time from the fallen pose.
-    death_lift: f32,
+    /// Every distinct vertex position of each rigid piece (the six parts,
+    /// thighs standing in for the legs, then the two shins), for finding the
+    /// lowest point of a pose.
+    points: [Vec<Vec3>; PART_COUNT + 2],
+    /// Centre of the head's bounds at rest.
+    head_centre: Vec3,
+    /// Solved once at build time against the stance hitboxes: how deep the
+    /// crouch goes (scales the `CROUCH_*` angles), how far a prone body
+    /// props its chest up, and how far it slides along its length so that it
+    /// lies centred over where the player is.
+    crouch_depth: f32,
+    prone_raise: f32,
+    prone_shift: f32,
 }
 
 /// Everything that drives a pose. Plain data so the client can fill it from
@@ -130,6 +223,51 @@ pub struct AnimState {
     pub death: f32,
     /// Seconds, for idle breathing.
     pub time: f32,
+    /// 0..1 blends toward the crouched and the prone pose (eased by the
+    /// client, so a stance change is a movement, not a snap). Never both
+    /// above zero for long: one fades out as the other fades in.
+    pub crouch: f32,
+    pub prone: f32,
+    /// Feet above the floor mid-jump; the whole body is raised by this and
+    /// the legs tuck while it is above zero.
+    pub lift: f32,
+}
+
+/// A solved pose: one transform per part (the thigh's, for a leg), one per
+/// shin, and the gun arm's fixed raise the hand frame has to undo.
+struct Solved {
+    parts: [Mat4; PART_COUNT],
+    shins: [Mat4; 2],
+    undo: f32,
+}
+
+/// The joint angles of a pose, before they become matrices.
+struct Angles {
+    /// Whole-body pitch of the stance (prone lies it down) and how far it
+    /// slides along its own length, and the topple of a death.
+    lie: f32,
+    shift: f32,
+    fall: f32,
+    /// Back bend at the waist, + leans back.
+    torso: f32,
+    breath: f32,
+    /// Per leg (left, right): thigh swing forward, knee fold, and splay out
+    /// to the side (+ towards +X).
+    thigh: [f32; 2],
+    knee: [f32; 2],
+    splay: [f32; 2],
+    gun_raise: f32,
+    support_raise: f32,
+    /// Support arm turn-in about the torso's up axis (standing) and about
+    /// its forward axis (prone, where the arm lies along the up axis).
+    turn_in: f32,
+    turn_in_prone: f32,
+    /// Shoulders shoved back by recoil, in the torso's frame, and the
+    /// crawling reach of the gun arm (the support arm does the opposite).
+    shove: Vec3,
+    reach: f32,
+    head: f32,
+    undo: f32,
 }
 
 impl HumanoidRig {
@@ -203,7 +341,7 @@ impl HumanoidRig {
         };
         let joints = Part::ALL.map(joint);
 
-        let parts = groups.map(|group| {
+        let mut parts = groups.map(|group| {
             let mut model = group.model;
             for vertex in &mut model.vertices {
                 vertex.position = place(vertex.position);
@@ -213,6 +351,31 @@ impl HumanoidRig {
             model
         });
 
+        // Cut each leg at the knee. The leg part keeps both halves, thigh
+        // first, so it still draws and measures as the whole leg.
+        let legs = [Part::LegLeft, Part::LegRight];
+        let knees = legs.map(|leg| {
+            let (lo, hi) = bounds[leg as usize];
+            let hip = joints[leg as usize];
+            vec3(hip.x, hip.y - (hip.y - lo.y) * KNEE_AT, lo.z.min(hi.z))
+        });
+        let halves = legs.map(|leg| {
+            let model = &parts[leg as usize];
+            let knee_y = knees[leg.leg().expect("a leg")].y;
+            (clip(model, knee_y, true), clip(model, knee_y, false))
+        });
+        let [(thigh_left, shin_left), (thigh_right, shin_right)] = halves;
+        parts[Part::LegLeft as usize] = joined(&thigh_left, &shin_left);
+        parts[Part::LegRight as usize] = joined(&thigh_right, &shin_right);
+        let thighs = [thigh_left, thigh_right];
+        let shins = [shin_left, shin_right];
+
+        let points = std::array::from_fn(|piece| match piece {
+            0 | 1 => unique_points(&thighs[piece]),
+            p if p < PART_COUNT => unique_points(&parts[p]),
+            p => unique_points(&shins[p - PART_COUNT]),
+        });
+
         let (arm_lo, arm_hi) = bounds[Part::ArmRight as usize];
         let shoulder = joints[Part::ArmRight as usize];
         let grip = vec3(
@@ -220,139 +383,318 @@ impl HumanoidRig {
             arm_lo.y + (arm_hi.y - arm_lo.y) * GRIP,
             shoulder.z,
         );
-        let (leg_lo, leg_hi) = bounds[Part::LegLeft as usize];
-        let leg_length = joints[Part::LegLeft as usize].y - leg_lo.y;
-        let sole_half_depth = (leg_hi.z - leg_lo.z) * 0.5;
-        let heel_z = leg_hi.z.max(bounds[Part::LegRight as usize].1.z);
+        let heel_z = bounds[Part::LegLeft as usize]
+            .1
+            .z
+            .max(bounds[Part::LegRight as usize].1.z);
+        let (head_lo, head_hi) = bounds[Part::Head as usize];
 
         let mut rig = HumanoidRig {
             parts,
             joints,
             height,
             grip,
-            leg_length,
-            sole_half_depth,
+            thighs,
+            shins,
+            knees,
             heel: vec3(0.0, 0.0, heel_z),
-            death_lift: 0.0,
+            points,
+            head_centre: (head_lo + head_hi) * 0.5,
+            crouch_depth: 1.0,
+            prone_raise: 0.0,
+            prone_shift: 0.0,
         };
-        // The fallen pose depends on nothing but the rig (walk, aim and
-        // breathing all fade out as it dies), so its lowest point can be
-        // measured once and the body lifted or sunk onto the floor by that.
-        let fallen = rig.pose(&AnimState {
-            death: 1.0,
-            ..AnimState::default()
-        });
-        let lowest = rig
-            .parts
-            .iter()
-            .zip(fallen)
-            .flat_map(|(model, pose)| {
-                model
-                    .vertices
-                    .iter()
-                    .map(move |v| pose.transform_point3(v.position).y)
-            })
-            .fold(f32::INFINITY, f32::min);
-        if lowest.is_finite() {
-            rig.death_lift = -lowest;
-        }
+        rig.fit_stances();
         Ok(rig)
     }
 
+    /// Fit the crouch and prone poses to their hitboxes: the stances say
+    /// where the head centre is, and each pose has one free parameter that
+    /// moves the head monotonically, so a bisection finds it.
+    fn fit_stances(&mut self) {
+        let crouched = AnimState {
+            crouch: 1.0,
+            ..AnimState::default()
+        };
+        let prone = AnimState {
+            prone: 1.0,
+            ..AnimState::default()
+        };
+        let target = stance_height(Stance::Crouch.head_center(), self.height);
+        // Deeper is lower.
+        self.crouch_depth = bisect(0.0, 1.5, |depth| {
+            self.crouch_depth = depth;
+            self.head_centre(&crouched).y > target
+        });
+        let target = stance_height(Stance::Prone.head_center(), self.height);
+        // More raise is higher.
+        self.prone_raise = bisect(deg(-10.0), deg(40.0), |raise| {
+            self.prone_raise = raise;
+            self.head_centre(&prone).y < target
+        });
+        // Centre the lying body (arms aside: they reach past the head) over
+        // the spot the player stands on, which is where the hitbox is.
+        let solved = self.solve(&prone);
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for piece in [0, 1, Part::Torso as usize, Part::Head as usize, 6, 7] {
+            let pose = self.piece_pose(&solved, piece);
+            for p in &self.points[piece] {
+                let z = pose.transform_point3(*p).z;
+                lo = lo.min(z);
+                hi = hi.max(z);
+            }
+        }
+        if lo.is_finite() {
+            self.prone_shift = -(lo + hi) * 0.5;
+        }
+    }
+
+    /// Where the centre of the head is in this pose.
+    fn head_centre(&self, state: &AnimState) -> Vec3 {
+        self.solve(state).parts[Part::Head as usize].transform_point3(self.head_centre)
+    }
+
     /// Local transform of each part for this state (joint-relative rotations,
-    /// in model space).
+    /// in model space). A leg's transform is its thigh's; below the knee the
+    /// shin also folds by the knee angle, which only `append_posed` applies.
     pub fn pose(&self, state: &AnimState) -> [Mat4; PART_COUNT] {
-        self.solve(state).0
+        self.solve(state).parts
     }
 
     /// Stamp the posed character into `mesh` under `world` (position + yaw),
     /// tinted. Called every frame per opponent, so it allocates nothing: the
-    /// pose is six matrices on the stack and each part appends in place.
+    /// pose is a few matrices on the stack and each part appends in place.
     pub fn append_posed(&self, mesh: &mut Mesh, world: Mat4, state: &AnimState, tint: Color) {
-        let poses = self.pose(state);
-        for (model, pose) in self.parts.iter().zip(poses) {
-            model.append_to(mesh, world * pose, tint);
+        let solved = self.solve(state);
+        for (part, (model, pose)) in Part::ALL.iter().zip(self.parts.iter().zip(solved.parts)) {
+            match part.leg() {
+                // Same vertices in the same order as the joined leg part.
+                Some(leg) => {
+                    self.thighs[leg].append_to(mesh, world * pose, tint);
+                    self.shins[leg].append_to(mesh, world * solved.shins[leg], tint);
+                }
+                None => model.append_to(mesh, world * pose, tint),
+            }
         }
     }
 
     /// Where a held weapon attaches in model space for this pose: a transform
     /// whose -Z points along the aim and whose origin sits in the right hand.
     pub fn right_hand(&self, state: &AnimState) -> Mat4 {
-        let (poses, raise) = self.solve(state);
+        let solved = self.solve(state);
         // At rest the grip frame's -Z runs (nearly) down the hanging arm,
         // tipped by exactly the fixed part of the raise, so once the arm is
         // raised the gun follows only the aim and the recoil kick, not the
-        // relaxed 85°.
-        poses[Part::ArmRight as usize]
+        // relaxed 85° (nor the crouch lean or the prone lie).
+        solved.parts[Part::ArmRight as usize]
             * Mat4::from_translation(self.grip)
-            * Mat4::from_rotation_x(-raise)
+            * Mat4::from_rotation_x(-solved.undo)
     }
 
-    /// The pose, plus the gun arm's fixed raise the hand frame has to undo.
-    fn solve(&self, state: &AnimState) -> ([Mat4; PART_COUNT], f32) {
+    /// The transform of one rigid piece of a solved pose (see `points`).
+    fn piece_pose(&self, solved: &Solved, piece: usize) -> Mat4 {
+        if piece < PART_COUNT {
+            solved.parts[piece]
+        } else {
+            solved.shins[piece - PART_COUNT]
+        }
+    }
+
+    /// The pose, grounded, plus the gun arm's fixed raise the hand frame has
+    /// to undo.
+    fn solve(&self, state: &AnimState) -> Solved {
+        let death = state.death.clamp(0.0, 1.0);
+        let lift = state.lift.max(0.0);
+        let tuck = smoothstep((lift / (TUCK_AT * self.height)).min(1.0));
+        let angles = self.angles(state);
+        // Feet on the floor: the lowest point of the pose goes to y = 0. The
+        // tuck is left out of that, or tucking the feet up would drop the
+        // body to meet the floor instead of lifting the feet off it.
+        let mut solved = self.articulate(&angles, 0.0);
+        let lowest = self.lowest(&solved);
+        if tuck > 0.0 {
+            solved = self.articulate(&angles, tuck);
+        }
+        // Standing, a stride's swung sole rolls *down* a centimetre or so
+        // early in the swing, which is not worth lifting the whole body for.
+        // Every other pose (and a dying one) rests on whatever touches.
+        let crouch = state.crouch.clamp(0.0, 1.0);
+        let prone = state.prone.clamp(0.0, 1.0);
+        let allowance = self.height * crouch.max(prone).max(death);
+        let ground = (-lowest).min(allowance) + lift;
+        let up = Mat4::from_translation(vec3(0.0, ground, 0.0));
+        for pose in solved.parts.iter_mut().chain(solved.shins.iter_mut()) {
+            *pose = up * *pose;
+        }
+        solved
+    }
+
+    /// Lowest y of every vertex of a pose.
+    fn lowest(&self, solved: &Solved) -> f32 {
+        let mut lowest = f32::INFINITY;
+        for (piece, points) in self.points.iter().enumerate() {
+            let pose = self.piece_pose(solved, piece);
+            for p in points {
+                lowest = lowest.min(pose.transform_point3(*p).y);
+            }
+        }
+        if lowest.is_finite() {
+            lowest
+        } else {
+            0.0
+        }
+    }
+
+    /// The joint angles for a state: each stance is a set of angles, and the
+    /// blends between them are blends of angles, so easing `crouch` or
+    /// `prone` in moves the body continuously.
+    fn angles(&self, state: &AnimState) -> Angles {
         let death = state.death.clamp(0.0, 1.0);
         let alive = 1.0 - death;
         // Ease-out: the fall starts fast and settles, which reads as a
         // collapse rather than a slow tree-fall.
         let fall = 1.0 - (1.0 - death) * (1.0 - death);
+        // A crouched body straightens out as it topples; a prone one stays
+        // down and goes limp where it lies.
+        let crouch = state.crouch.clamp(0.0, 1.0) * (1.0 - fall);
+        let prone = state.prone.clamp(0.0, 1.0);
+        let stand = 1.0 - prone;
         let speed = state.speed.clamp(0.0, 1.0) * alive;
         let recoil = state.recoil.clamp(0.0, 1.0) * alive;
         let pitch = state.aim_pitch * alive;
-        let swing = state.walk_phase.sin() * speed;
+        let phase = state.walk_phase.sin();
+        let swing = phase * speed;
+        let crawl = speed * prone;
+        let depth = self.crouch_depth * crouch;
 
-        // Legs: opposite phase. The legs are rigid, so the hips drop by
-        // whatever keeps the lowest corner of a swung sole on the floor
-        // rather than floating the feet at full stride; that drop is the bob,
-        // and it comes round twice a stride by itself. Early in a swing the
-        // corner rolls *down* a centimetre or so, which is not worth lifting
-        // the whole body for, hence the clamp.
-        let leg = LEG_SWING * swing;
-        let bob = (self.leg_length * leg.cos() + self.sole_half_depth * leg.sin().abs()
-            - self.leg_length)
-            .min(0.0);
+        // Legs: opposite phase. Walking the legs stay straight and the
+        // grounding drops the hips by whatever keeps the swung sole on the
+        // floor; that drop is the bob, and it comes round twice a stride by
+        // itself. Crouched the stride shortens and the back leg sinks into
+        // its knee, which is the waddle.
+        let leg = lerp(LEG_SWING, CROUCH_SWING, crouch) * swing * stand;
+        let thigh = lerp(CROUCH_THIGH * depth, PRONE_LEG, prone);
+        let knee = (CROUCH_THIGH + CROUCH_SHIN) * depth * stand;
+        let sink = CROUCH_SINK * crouch * stand * speed;
+        // Crawling, each knee in turn draws up and out.
+        let draw = [phase.max(0.0), (-phase).max(0.0)].map(|d| d * crawl);
+        let thigh = [thigh + leg, thigh - leg];
+        // The left leg swings back while the phase is negative.
+        let knee = [
+            knee + sink * (-phase).max(0.0) + CRAWL_KNEE * draw[0],
+            knee + sink * phase.max(0.0) + CRAWL_KNEE * draw[1],
+        ];
+        // The left leg is at -X, so out is -X for it.
+        let splay = [-CRAWL_SPLAY * draw[0], CRAWL_SPLAY * draw[1]];
+
+        // The body: lie down (prone), lean in (crouch). `bend` is the sum of
+        // the stance's rotations above the arms and head, which they turn
+        // back out so the face and the gun stay level whatever the stance.
+        let lie = -FRAC_PI_2 * prone;
+        let torso = lerp(-CROUCH_LEAN * depth, self.prone_raise * (1.0 - fall), prone);
+        let bend = lie + torso;
         let breath = BREATH * self.height * (state.time * BREATH_RATE).sin() * alive;
 
-        // The whole body: topple backward over the heels, then settle onto
-        // the floor. +X rotation sends up towards +Z, which is backward.
-        let body = Mat4::from_translation(vec3(0.0, bob + self.death_lift * fall, 0.0))
-            * about(self.heel, Mat4::from_rotation_x(FALL * fall));
-        let upper = body * Mat4::from_translation(vec3(0.0, breath, 0.0));
-
-        // Arms flail on the way down and are still once it lands.
-        let flail = FLAIL * (death * PI * 3.0).sin() * (1.0 - death);
-        let arm_pitch = pitch.clamp(-ARM_PITCH_LIMIT, ARM_PITCH_LIMIT);
+        // Arms flail on the way down and are still once it lands. Prone,
+        // the aim only nods.
+        let flail = FLAIL * (death * PI * 3.0).sin() * (1.0 - death) * stand;
+        let share = lerp(1.0, PRONE_PITCH_SHARE, prone);
+        let arm_limit = lerp(ARM_PITCH_LIMIT, PRONE_PITCH_LIMIT, prone);
+        let head_limit = lerp(HEAD_PITCH_LIMIT, PRONE_PITCH_LIMIT, prone);
+        let arm_pitch = (pitch * share).clamp(-arm_limit, arm_limit);
+        let head = (pitch * share).clamp(-head_limit, head_limit);
         let kick = RECOIL_KICK * recoil;
-        let gun_raise = lerp(AIM_RAISE + arm_pitch + kick, DEATH_ARM, fall) + flail;
-        let support_raise = lerp(
-            SUPPORT_RAISE + arm_pitch - ARM_SWING * SUPPORT_SWING_SHARE * swing,
-            DEATH_ARM,
-            fall,
-        ) - flail;
+        let death_arm = lerp(DEATH_ARM, PRONE_DEATH_ARM, prone);
+        let crawl_arm = CRAWL_ARM * crawl * phase;
+        let gun_rest = lerp(AIM_RAISE, PRONE_AIM_RAISE, prone) + crawl_arm;
+        let support_rest = lerp(SUPPORT_RAISE, PRONE_SUPPORT_RAISE, prone) - crawl_arm
+            - ARM_SWING * SUPPORT_SWING_SHARE * swing * stand;
+        let gun_raise = lerp(gun_rest + arm_pitch + kick - bend, death_arm, fall) + flail;
+        let support_raise = lerp(support_rest + arm_pitch - bend, death_arm, fall) - flail;
         // Turn in: the left arm sits at -X, so its hand must move towards +X.
-        // A negative turn about Y does that to an arm pointing along -Z.
-        let turn_in = -SUPPORT_TURN_IN * alive;
-        let shove = Mat4::from_translation(vec3(0.0, 0.0, RECOIL_SHOVE * self.height * recoil));
+        // A negative turn about Y does that to an arm pointing along -Z, and
+        // a negative turn about Z to one lying along +Y.
+        let turn_in = -SUPPORT_TURN_IN * alive * stand;
+        let turn_in_prone = -PRONE_TURN_IN * alive * prone;
+        // Recoil shoves the shoulders back along the aim, which for a lying
+        // torso is along its own up axis.
+        let shove = Mat4::from_rotation_x(-bend)
+            .transform_vector3(vec3(0.0, 0.0, RECOIL_SHOVE * self.height * recoil));
 
-        let head = pitch.clamp(-HEAD_PITCH_LIMIT, HEAD_PITCH_LIMIT);
+        Angles {
+            lie,
+            shift: self.prone_shift * prone,
+            fall: FALL * fall * stand,
+            torso,
+            breath,
+            thigh,
+            knee,
+            splay,
+            gun_raise,
+            support_raise,
+            turn_in,
+            turn_in_prone,
+            shove,
+            reach: CRAWL_REACH * self.height * crawl * phase,
+            head: head - bend * (1.0 - fall),
+            // What the hand frame must undo is everything in the arm's chain
+            // but the aim itself: the relaxed 85° while alive, blending into
+            // the death pose so the gun goes limp with the arm.
+            undo: gun_raise + bend - arm_pitch - kick,
+        }
+    }
 
+    /// Turn joint angles into part transforms, ungrounded. `tuck` folds the
+    /// legs up and lifts the arms for a jump.
+    fn articulate(&self, a: &Angles, tuck: f32) -> Solved {
         let j = |part: Part| self.joints[part as usize];
-        let mut poses = [Mat4::IDENTITY; PART_COUNT];
-        poses[Part::LegLeft as usize] = body * about(j(Part::LegLeft), Mat4::from_rotation_x(leg));
-        poses[Part::LegRight as usize] =
-            body * about(j(Part::LegRight), Mat4::from_rotation_x(-leg));
-        poses[Part::Torso as usize] = upper;
-        poses[Part::ArmRight as usize] =
-            upper * shove * about(j(Part::ArmRight), Mat4::from_rotation_x(gun_raise));
-        poses[Part::ArmLeft as usize] = upper
+        let waist = j(Part::Torso);
+        // Lie down about the waist and slide along the body, then topple
+        // over the heels if dying.
+        let body = about(self.heel, Mat4::from_rotation_x(a.fall))
+            * Mat4::from_translation(vec3(0.0, 0.0, a.shift))
+            * about(waist, Mat4::from_rotation_x(a.lie));
+        let upper = body
+            * about(waist, Mat4::from_rotation_x(a.torso))
+            * Mat4::from_translation(vec3(0.0, a.breath, 0.0));
+
+        let mut parts = [Mat4::IDENTITY; PART_COUNT];
+        let mut shins = [Mat4::IDENTITY; 2];
+        for (leg, part) in [Part::LegLeft, Part::LegRight].into_iter().enumerate() {
+            let thigh = body
+                * about(
+                    j(part),
+                    Mat4::from_rotation_z(a.splay[leg])
+                        * Mat4::from_rotation_x(a.thigh[leg] + TUCK_THIGH * tuck),
+                );
+            parts[part as usize] = thigh;
+            shins[leg] = thigh
+                * about(
+                    self.knees[leg],
+                    Mat4::from_rotation_x(-(a.knee[leg] + TUCK_KNEE * tuck)),
+                );
+        }
+        parts[Part::Torso as usize] = upper;
+        let arms = TUCK_ARMS * tuck;
+        let reach = |r: f32| Mat4::from_translation(vec3(0.0, r, 0.0));
+        parts[Part::ArmRight as usize] = upper
+            * Mat4::from_translation(a.shove)
+            * reach(a.reach)
+            * about(j(Part::ArmRight), Mat4::from_rotation_x(a.gun_raise + arms));
+        parts[Part::ArmLeft as usize] = upper
+            * reach(-a.reach)
             * about(
                 j(Part::ArmLeft),
-                Mat4::from_rotation_y(turn_in) * Mat4::from_rotation_x(support_raise),
+                Mat4::from_rotation_y(a.turn_in)
+                    * Mat4::from_rotation_z(a.turn_in_prone)
+                    * Mat4::from_rotation_x(a.support_raise + arms),
             );
-        poses[Part::Head as usize] = upper * about(j(Part::Head), Mat4::from_rotation_x(head));
-        // What the hand frame must undo is everything in the raise but the
-        // aim itself: the relaxed 85° while alive, blending into the death
-        // pose so the gun goes limp with the arm.
-        (poses, gun_raise - arm_pitch - kick)
+        parts[Part::Head as usize] = upper * about(j(Part::Head), Mat4::from_rotation_x(a.head));
+        Solved {
+            parts,
+            shins,
+            undo: a.undo + arms,
+        }
     }
 }
 
@@ -363,6 +705,108 @@ fn about(pivot: Vec3, rotation: Mat4) -> Mat4 {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The boundary between where `below` holds and where it does not, on
+/// `lo..hi`, assuming it holds at one end and not the other.
+fn bisect(mut lo: f32, mut hi: f32, mut below: impl FnMut(f32) -> bool) -> f32 {
+    for _ in 0..40 {
+        let mid = (lo + hi) * 0.5;
+        if below(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) * 0.5
+}
+
+/// Each distinct vertex position of a model.
+fn unique_points(model: &Model) -> Vec<Vec3> {
+    let mut points: Vec<Vec3> = Vec::new();
+    for vertex in &model.vertices {
+        if !points.contains(&vertex.position) {
+            points.push(vertex.position);
+        }
+    }
+    points
+}
+
+/// The part of `model` above (`keep_above`) or below the plane y = `cut`,
+/// with the triangles that cross it cut along it. Winding is kept.
+fn clip(model: &Model, cut: f32, keep_above: bool) -> Model {
+    let inside = |v: &Vertex| {
+        if keep_above {
+            v.position.y >= cut
+        } else {
+            v.position.y <= cut
+        }
+    };
+    let mut out = Model::new();
+    // Uncut vertices are shared as in the source; cut ones are new.
+    let mut kept: Vec<Option<u16>> = vec![None; model.vertices.len()];
+    let mut keep = |out: &mut Model, index: usize| -> u16 {
+        *kept[index].get_or_insert_with(|| {
+            out.vertices.push(model.vertices[index]);
+            (out.vertices.len() - 1) as u16
+        })
+    };
+    for triangle in model.indices.chunks_exact(3) {
+        let corners = [0, 1, 2].map(|k| triangle[k] as usize);
+        let inside_at = corners.map(|i| inside(&model.vertices[i]));
+        if !inside_at.contains(&true) {
+            continue;
+        }
+        // Sutherland-Hodgman against one plane: at most a quad comes out.
+        let mut polygon = [0u16; 4];
+        let mut count = 0;
+        for k in 0..3 {
+            let (a, b) = (corners[k], corners[(k + 1) % 3]);
+            if inside_at[k] {
+                polygon[count] = keep(&mut out, a);
+                count += 1;
+            }
+            if inside_at[k] != inside_at[(k + 1) % 3] {
+                let (va, vb) = (&model.vertices[a], &model.vertices[b]);
+                let t = (cut - va.position.y) / (vb.position.y - va.position.y);
+                out.vertices.push(mix(va, vb, t));
+                polygon[count] = (out.vertices.len() - 1) as u16;
+                count += 1;
+            }
+        }
+        for k in 1..count.saturating_sub(1) {
+            out.indices
+                .extend([polygon[0], polygon[k], polygon[k + 1]]);
+        }
+    }
+    out
+}
+
+/// A vertex `t` of the way from `a` to `b`.
+fn mix(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
+    let channel = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Vertex {
+        position: a.position.lerp(b.position, t),
+        uv: a.uv.lerp(b.uv, t),
+        color: [0, 1, 2, 3].map(|k| channel(a.color[k], b.color[k])),
+        normal: a.normal.lerp(b.normal, t),
+    }
+}
+
+/// Two models as one, `first`'s vertices first.
+fn joined(first: &Model, second: &Model) -> Model {
+    let mut model = Model::new();
+    model.vertices.extend_from_slice(&first.vertices);
+    model.vertices.extend_from_slice(&second.vertices);
+    model.indices.extend_from_slice(&first.indices);
+    let base = first.vertices.len() as u16;
+    model.indices.extend(second.indices.iter().map(|i| i + base));
+    model
 }
 
 #[cfg(test)]

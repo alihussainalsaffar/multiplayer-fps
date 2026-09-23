@@ -20,10 +20,12 @@ use super::input::Input;
 use super::interp::Interp;
 use super::local::LocalControl;
 use super::menu::{MenuAction, PauseMenu};
-use super::net::{Connection, Incoming, Net};
+use super::net::{Connection, Incoming, LinkSim, Net};
 use super::render::Renderer;
 use super::settings::Settings;
 use super::state::{ClientState, FxEvent};
+use super::stats::Stats;
+use crate::game::{GameMode, MatchPhase, Team};
 use crate::protocol::{ClientMessage, Event, Snapshot};
 
 /// If our predicted position and the server's disagree by more than this for
@@ -38,6 +40,8 @@ pub struct SessionOptions {
     /// The client plays itself (see `autopilot`): demos, footage, and
     /// end-to-end tests that do not depend on real keyboard focus.
     pub autoplay: bool,
+    /// Simulated lag and loss (`--sim-lag`, `--sim-loss`); inactive by default.
+    pub link: LinkSim,
 }
 
 pub enum Exit {
@@ -63,6 +67,7 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
     } = connection;
     let mut state = ClientState::new(my_id, mode, map);
     let mut net = Net::new(socket);
+    net.simulate(options.link);
     let mut interp = Interp::new();
     let mut local = LocalControl::new();
     let mut input = Input::new();
@@ -77,6 +82,7 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
     let mut fx: Vec<FxEvent> = Vec::new();
     let mut menu = PauseMenu::new();
     let mut autopilot = options.autoplay.then(Autopilot::default);
+    let mut stats = Stats::load();
 
     input.grab_mouse(true);
 
@@ -88,7 +94,7 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
 
         // With the menu open the game keeps running (it is multiplayer), but
         // the keyboard and mouse belong to the menu.
-        let intent = if menu.is_open() {
+        let mut intent = if menu.is_open() {
             Default::default()
         } else if let Some(pilot) = autopilot.as_mut() {
             // Escape and the window still belong to the person watching.
@@ -98,6 +104,8 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
         } else {
             input.read(settings, &mut state.chat_input, dt)
         };
+        // Only ever nudges stick aim; a mouse is never assisted.
+        input.apply_aim_assist(&mut intent, &state);
         if intent.escape {
             menu.open();
             input.grab_mouse(false);
@@ -133,12 +141,22 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
         // The phase clock only arrives with snapshots; count it down between them.
         state.time_left = (state.time_left - dt).max(0.0);
         state.ping_ms = net.rtt_ms();
+        state.packet_loss = net.loss_percent();
         state.stalled = net.stalled();
         // Sent dead or alive: the server ignores a dead player's position,
         // and the stream is what keeps the connection from timing out.
-        net.tick(state.me.x, state.me.y, state.me.yaw, state.me.pitch);
+        net.tick(&state.me);
 
         for event in &fx {
+            input.on_fx(event, &state);
+            // A toggled crouch does not follow the player into the next life.
+            if matches!(event, FxEvent::Spawn { player, .. } if *player == state.my_id) {
+                input.reset_stance();
+            }
+            stats.handle(event, &state);
+            if matches!(event, FxEvent::PhaseChanged { phase: MatchPhase::Ended }) {
+                stats.save_match(won(&state));
+            }
             effects.handle(event, &state);
             hud.handle(event, &state);
             audio.handle(event, &state, settings);
@@ -212,11 +230,13 @@ fn apply_snapshot(
                 victim,
                 weapon,
                 headshot,
+                grenade,
             } => fx.push(FxEvent::Kill {
                 killer,
                 victim,
                 weapon,
                 headshot,
+                grenade,
             }),
             Event::Hit {
                 shooter,
@@ -248,15 +268,23 @@ fn apply_snapshot(
                     });
                 }
             }
-            Event::Spawn { player, x, y } => {
+            Event::Spawn { player, x, y, yaw } => {
                 if player == state.my_id {
                     local.respawned(state, x, y);
+                    state.me.yaw = yaw;
                     *positioned = true;
                 }
                 fx.push(FxEvent::Spawn { player, x, y });
             }
             Event::Explosion { x, y, z } => fx.push(FxEvent::Explosion { pos: vec3(x, y, z) }),
-            Event::Chat { player, text } => fx.push(FxEvent::Chat { player, text }),
+            Event::Chat { player, team, text } => {
+                // Team lines are for the speaker's team; everyone else skips them.
+                let same_team = state.player(player).map(|p| p.team) == state.my_snap.as_ref().map(|m| m.team);
+                if !team || same_team {
+                    let text = if team { format!("(team) {text}") } else { text };
+                    fx.push(FxEvent::Chat { player, text });
+                }
+            }
             Event::Announce { text } => fx.push(FxEvent::Announce { text }),
         }
     }
@@ -279,4 +307,21 @@ fn correct_drift(state: &mut ClientState, drifting_for: &mut f32, dt: f32) {
     } else {
         *drifting_for = 0.0;
     }
+}
+
+/// Did this player win the match that just ended? Top of the frag table in
+/// free-for-all (a tie counts), the higher team score in team play.
+fn won(state: &ClientState) -> bool {
+    let Some(me) = state.my_snap.as_ref() else {
+        return false;
+    };
+    if state.mode == GameMode::TeamDeathmatch {
+        let (red, blue) = state.team_score;
+        return match me.team {
+            Team::Red => red > blue,
+            Team::Blue => blue > red,
+            Team::None => false,
+        };
+    }
+    state.scoreboard.iter().all(|p| p.frags <= me.frags)
 }

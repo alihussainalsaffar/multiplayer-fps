@@ -131,6 +131,7 @@ fn team_rockets_do_not_splash_teammates_but_do_splash_their_owner() {
     w.handle(
         address_of(&w, red),
         ClientMessage::Fire {
+            view_ms: 0,
             yaw: 0.0,
             pitch: 0.0,
         },

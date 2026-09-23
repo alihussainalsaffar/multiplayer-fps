@@ -24,7 +24,7 @@ pub use pool::{Aging, Capped, Ring};
 pub use records::*;
 pub use shots::{
     explosion_shake, fit_on_face, nearest_surface, remote_muzzle, surface_normal, trace_pellet,
-    PelletEnd,
+    Body, PelletEnd,
 };
 use spawn::Dice;
 pub use spawn::{angle_in_plane, pickup_color};
@@ -57,7 +57,7 @@ pub struct Effects {
     /// Time accumulator for ambient emitters (braziers, pickup sparkles).
     ambient: f32,
     /// Shot targets, reused between shots.
-    scratch: Vec<(u32, f32, f32)>,
+    scratch: Vec<Body>,
 }
 
 impl Default for Effects {
@@ -276,17 +276,30 @@ impl Effects {
 
 /// Everyone a shot could visually stop on: all remotes and this player,
 /// minus the shooter. Fills a reused buffer.
-fn fill_targets(targets: &mut Vec<(u32, f32, f32)>, state: &ClientState, shooter: u32) {
+fn fill_targets(targets: &mut Vec<Body>, state: &ClientState, shooter: u32) {
     targets.clear();
     targets.extend(
         state
             .remotes
             .iter()
             .filter(|r| r.snap.id != shooter && r.snap.alive())
-            .map(|r| (r.snap.id, r.x, r.y)),
+            .map(|r| Body {
+                id: r.snap.id,
+                x: r.x,
+                y: r.y,
+                lift: r.snap.lift,
+                stance: r.snap.stance,
+            }),
     );
-    if shooter != state.my_id && state.me.alive {
-        targets.push((state.my_id, state.me.x, state.me.y));
+    let me = &state.me;
+    if shooter != state.my_id && me.alive {
+        targets.push(Body {
+            id: state.my_id,
+            x: me.x,
+            y: me.y,
+            lift: me.lift,
+            stance: me.stance,
+        });
     }
 }
 

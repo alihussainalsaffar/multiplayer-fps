@@ -10,13 +10,16 @@
 //! skill-dependent aim error), pick the weapon for the range, strafe while
 //! fighting, go for health when hurt, hunt where an enemy was last seen, and
 //! otherwise patrol BFS routes through the maze, mostly towards the fighting.
+//! Now and then a bot crouches to shoot at range, lobs a grenade at someone
+//! at middle distance, or hops.
 
 use std::collections::VecDeque;
 
 use crate::game::movement::slide;
+use crate::game::projectile::{GRENADE_SPEED, THROW_LIFT};
 use crate::game::rng::Rng;
 use crate::game::trace::{clear_line, Target, BODY_RADIUS};
-use crate::game::{Weapon, EYE_HEIGHT};
+use crate::game::{Stance, Weapon, GRAVITY, JUMP_VELOCITY};
 use crate::maze::Maze;
 use crate::server::WeaponSlot;
 use macroquad::math::vec2;
@@ -32,8 +35,9 @@ const VIEW_HALF_ANGLE: f32 = 1.75;
 const HEARING: f32 = 3.0;
 /// Below this health a bot goes looking for a health pickup.
 const LOW_HEALTH: i32 = 45;
-/// Aim height on a target: the middle of the body, the biggest part.
-const BODY_AIM: f32 = 0.35;
+/// Aim height on a target, as a share of its body's height: the middle of
+/// the body, the biggest part (0.35 on someone standing).
+const BODY_AIM: f32 = 0.58;
 /// Rockets go at the feet, where the splash still lands on a near miss.
 const FEET_AIM: f32 = 0.08;
 /// Drop a route after this long: a path can go stale when the bot was
@@ -47,6 +51,19 @@ const HUNT_CHANCE: f32 = 0.6;
 const WEAPON_HOLD: f32 = 1.0;
 /// Guards against a huge `dt` after a stall teleporting bots across the maze.
 const MAX_STEP: f32 = 0.25;
+/// Beyond this range a bot may take a knee to shoot...
+const CROUCH_RANGE: f32 = 6.0;
+/// ...on this share of the enemies it engages there.
+const CROUCH_CHANCE: f32 = 0.4;
+/// Grenades go at enemies this far away: further than its own blast, near
+/// enough to land the throw.
+const GRENADE_MIN_RANGE: f32 = 3.0;
+const GRENADE_MAX_RANGE: f32 = 9.0;
+/// Seconds between a bot's throws, give or take a couple.
+const THROW_PAUSE: f32 = 12.0;
+/// Hops per second on average, roaming and fighting.
+const JUMP_RATE_ROAMING: f32 = 0.04;
+const JUMP_RATE_FIGHTING: f32 = 0.08;
 
 /// How well bots play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -130,10 +147,13 @@ pub struct BotView<'a> {
     /// A trigger pull now would be accepted (not reloading, raising or
     /// inside the weapon's interval); ammo aside.
     pub ready: bool,
-    /// Living enemies only: teammates and the bot itself are left out.
+    /// Living enemies only, in their current pose: teammates and the bot
+    /// itself are left out.
     pub enemies: &'a [Target],
     /// Centres of health pickups that are there to be taken.
     pub health_pickups: &'a [(f32, f32)],
+    /// Frag grenades carried.
+    pub grenades: u8,
 }
 
 impl BotView<'_> {
@@ -156,8 +176,13 @@ pub struct BotAction {
     pub pitch: f32,
     /// Pull the trigger along `yaw`/`pitch`.
     pub fire: bool,
+    /// Throw a grenade along `yaw`/`pitch` (never together with `fire`).
+    pub throw: bool,
     pub switch_to: Option<Weapon>,
     pub reload: bool,
+    /// How the bot holds itself, and its feet off the floor mid-hop.
+    pub stance: Stance,
+    pub lift: f32,
 }
 
 pub struct Bot {
@@ -177,6 +202,12 @@ pub struct Bot {
     last_seen: Option<(f32, f32)>,
     strafe_dir: f32,
     strafe_left: f32,
+    stance: Stance,
+    /// Seconds since take-off, mid-hop.
+    airborne: Option<f32>,
+    /// Whether to take a knee against the current target.
+    crouch_on_target: bool,
+    throw_wait: f32,
     rng: Rng,
 }
 
@@ -198,7 +229,30 @@ impl Bot {
             last_seen: None,
             strafe_dir: 1.0,
             strafe_left: 0.0,
+            stance: Stance::Stand,
+            airborne: None,
+            crouch_on_target: false,
+            throw_wait: THROW_PAUSE * 0.5,
             rng: Rng::new(seed ^ (id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+        }
+    }
+
+    /// Feet above the floor: a hop is the same arc a player's jump makes.
+    fn lift(&self) -> f32 {
+        self.airborne.map_or(0.0, |t| {
+            (JUMP_VELOCITY * t - 0.5 * GRAVITY * t * t).max(0.0)
+        })
+    }
+
+    /// Where its shots leave from.
+    fn eye_height(&self) -> f32 {
+        self.stance.eye_height() + self.lift()
+    }
+
+    /// Hop now and then, only from its feet and not mid-hop already.
+    fn maybe_jump(&mut self, rate: f32, dt: f32) {
+        if self.stance == Stance::Stand && self.airborne.is_none() && self.rng.next_f32() < rate * dt {
+            self.airborne = Some(0.0);
         }
     }
 
@@ -209,6 +263,8 @@ impl Bot {
         self.target = None;
         self.last_seen = None;
         self.trigger_pause = 0.0;
+        self.stance = Stance::Stand;
+        self.airborne = None;
     }
 
     /// Advance one server tick.
@@ -219,6 +275,13 @@ impl Bot {
         self.reaction_left -= dt;
         self.trigger_pause -= dt;
         self.weapon_hold -= dt;
+        self.throw_wait -= dt;
+        if let Some(t) = self.airborne.as_mut() {
+            *t += dt;
+            if *t >= 2.0 * JUMP_VELOCITY / GRAVITY {
+                self.airborne = None;
+            }
+        }
 
         let mut action = BotAction {
             x: view.x,
@@ -226,8 +289,11 @@ impl Bot {
             yaw: self.yaw,
             pitch: self.pitch,
             fire: false,
+            throw: false,
             switch_to: None,
             reload: false,
+            stance: self.stance,
+            lift: 0.0,
         };
         let wants_health = view.health < LOW_HEALTH && !view.health_pickups.is_empty();
 
@@ -239,6 +305,8 @@ impl Bot {
         if action.switch_to.is_none() && !view.usable(view.weapon) {
             action.switch_to = self.best_weapon(view, None);
         }
+        action.stance = self.stance;
+        action.lift = self.lift();
         action
     }
 
@@ -251,13 +319,23 @@ impl Bot {
         dt: f32,
         action: &mut BotAction,
     ) {
+        let (dx, dy) = (enemy.x - view.x, enemy.y - view.y);
+        let distance = dx.hypot(dy).max(0.01);
         if self.target != Some(enemy.id) {
             self.target = Some(enemy.id);
             self.reaction_left = profile.reaction * self.rng.range(0.8, 1.2);
+            self.crouch_on_target = distance > CROUCH_RANGE && self.rng.next_f32() < CROUCH_CHANCE;
         }
         self.last_seen = Some((enemy.x, enemy.y));
-        let (dx, dy) = (enemy.x - view.x, enemy.y - view.y);
-        let distance = dx.hypot(dy).max(0.01);
+        // Down on one knee for a steadier, smaller profile at range; up again
+        // to run for health or when the enemy closes in.
+        let kneel = self.crouch_on_target && !wants_health && distance > CROUCH_RANGE - 2.0;
+        if kneel && self.airborne.is_none() {
+            self.stance = Stance::Crouch;
+        } else if !kneel {
+            self.stance = Stance::Stand;
+            self.maybe_jump(JUMP_RATE_FIGHTING, dt);
+        }
 
         if self.weapon_hold <= 0.0 {
             let best = self.best_weapon(view, Some(distance));
@@ -269,10 +347,10 @@ impl Bot {
         let aim_height = if view.weapon == Weapon::Rocket {
             FEET_AIM
         } else {
-            BODY_AIM
+            enemy.lift + enemy.stance.body_top() * BODY_AIM
         };
         let want_yaw = dy.atan2(dx);
-        let want_pitch = (aim_height - EYE_HEIGHT).atan2(distance);
+        let want_pitch = (aim_height - self.eye_height()).atan2(distance);
         self.turn_toward(want_yaw, want_pitch, profile.turn_speed * dt);
 
         // Wounded: keep shooting, but head for the health.
@@ -280,13 +358,21 @@ impl Bot {
             self.go_for_health(view, dt)
         } else {
             self.path.clear();
-            self.strafe(view, want_yaw, dt)
+            let speed = self.stance.speed();
+            self.strafe(view, want_yaw, speed, dt)
         };
         (action.x, action.y) = moved;
 
         let on_target = angle_difference(want_yaw, self.yaw).abs()
             <= (BODY_RADIUS / distance).atan() + profile.slack
             && (want_pitch - self.pitch).abs() <= 0.12 + profile.slack;
+        if self.reaction_left <= 0.0 && self.wants_to_throw(view, distance, want_yaw) {
+            action.throw = true;
+            action.yaw = self.yaw;
+            action.pitch = throw_pitch(distance);
+            self.throw_wait = THROW_PAUSE * self.rng.range(0.8, 1.2);
+            return;
+        }
         let loaded = view.slot(view.weapon).mag > 0;
         if self.reaction_left <= 0.0
             && self.trigger_pause <= 0.0
@@ -308,6 +394,15 @@ impl Bot {
         }
     }
 
+    /// A grenade for an enemy at middle range it is facing, if it has one
+    /// and has not thrown for a while.
+    fn wants_to_throw(&self, view: &BotView, distance: f32, want_yaw: f32) -> bool {
+        view.grenades > 0
+            && self.throw_wait <= 0.0
+            && (GRENADE_MIN_RANGE..=GRENADE_MAX_RANGE).contains(&distance)
+            && angle_difference(want_yaw, self.yaw).abs() < 0.3
+    }
+
     fn roam(
         &mut self,
         view: &BotView,
@@ -317,6 +412,8 @@ impl Bot {
         action: &mut BotAction,
     ) {
         self.target = None;
+        self.stance = Stance::Stand;
+        self.maybe_jump(JUMP_RATE_ROAMING, dt);
         let moved = if wants_health {
             self.go_for_health(view, dt)
         } else {
@@ -391,7 +488,7 @@ impl Bot {
 
     /// Side-step across the line of fire, turning back when blocked. Uses
     /// the shared wall sliding, so it can never end up inside a wall.
-    fn strafe(&mut self, view: &BotView, facing: f32, dt: f32) -> (f32, f32) {
+    fn strafe(&mut self, view: &BotView, facing: f32, speed: f32, dt: f32) -> (f32, f32) {
         self.strafe_left -= dt;
         if self.strafe_left <= 0.0 {
             self.strafe_left = self.rng.range(0.6, 1.4);
@@ -400,7 +497,7 @@ impl Bot {
             }
         }
         let side = facing + std::f32::consts::FRAC_PI_2 * self.strafe_dir;
-        let step = STRAFE_SPEED * dt;
+        let step = STRAFE_SPEED * speed * dt;
         let to = slide(
             view.maze,
             view.x,
@@ -531,6 +628,14 @@ fn shortest_path(
     None
 }
 
+/// The pitch that lobs a grenade about `distance` before its first bounce
+/// (the textbook range of a throw from the floor; the rest is rolling).
+/// Out of reach, it goes at 45 degrees and rolls the rest of the way.
+fn throw_pitch(distance: f32) -> f32 {
+    let reach = (distance * GRAVITY / (GRENADE_SPEED * GRENADE_SPEED)).clamp(0.0, 1.0);
+    0.5 * reach.asin() - THROW_LIFT
+}
+
 /// Shortest signed rotation from `b` to `a`, in -PI..=PI.
 fn angle_difference(a: f32, b: f32) -> f32 {
     wrap_angle(a - b)
@@ -585,6 +690,7 @@ mod tests {
         slots: [WeaponSlot; 5],
         enemies: Vec<Target>,
         health_pickups: Vec<(f32, f32)>,
+        grenades: u8,
     }
 
     impl Sim {
@@ -598,6 +704,7 @@ mod tests {
                 slots: loadout(&[Weapon::Pistol, Weapon::Smg]),
                 enemies: Vec::new(),
                 health_pickups: Vec::new(),
+                grenades: 0,
             }
         }
 
@@ -613,6 +720,7 @@ mod tests {
                 ready: true,
                 enemies: &self.enemies,
                 health_pickups: &self.health_pickups,
+                grenades: self.grenades,
             };
             let action = bot.think(&view, dt);
             if !collides(&self.maze, action.x, action.y) {
@@ -626,7 +734,7 @@ mod tests {
     }
 
     fn enemy(id: u32, x: f32, y: f32) -> Target {
-        Target { id, x, y }
+        Target::standing(id, x, y)
     }
 
     #[test]
@@ -787,6 +895,98 @@ mod tests {
 
         bot.respawn();
         assert!(bot.path.is_empty() && bot.target.is_none());
+    }
+
+    #[test]
+    fn a_bot_throws_a_grenade_at_middle_range_now_and_then() {
+        let mut sim = Sim::new(open_room(), (1.5, 2.5));
+        sim.enemies = vec![enemy(9, 6.5, 2.5)];
+        sim.grenades = 2;
+        let mut bot = Bot::new(4, BotSkill::Normal, 3);
+        let mut throws = Vec::new();
+        for tick in 0..1500 {
+            // Pinned, facing the enemy five tiles away, for 30 s.
+            (sim.x, sim.y) = (1.5, 2.5);
+            let action = sim.step(&mut bot, 0.02);
+            assert!(!(action.throw && action.fire), "throw and fire at once");
+            if action.throw {
+                assert!(action.pitch > -0.3 && action.pitch < 1.0, "lobbed at {}", action.pitch);
+                throws.push(tick as f32 * 0.02);
+            }
+        }
+        assert!(
+            (1..=4).contains(&throws.len()),
+            "{} throws in 30 s: {throws:?}",
+            throws.len()
+        );
+        for pair in throws.windows(2) {
+            assert!(pair[1] - pair[0] >= THROW_PAUSE * 0.75, "{throws:?}");
+        }
+
+        // None left, or the enemy too close: no throw.
+        for (grenades, x) in [(0, 6.5), (2, 2.5)] {
+            let mut sim = Sim::new(open_room(), (1.5, 2.5));
+            sim.enemies = vec![enemy(9, x, 2.5)];
+            sim.grenades = grenades;
+            let mut bot = Bot::new(4, BotSkill::Normal, 3);
+            for _ in 0..1500 {
+                (sim.x, sim.y) = (1.5, 2.5);
+                assert!(!sim.step(&mut bot, 0.02).throw);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bot_sometimes_kneels_at_range_but_never_up_close() {
+        let mut kneeled = 0;
+        for seed in 0..20 {
+            let mut sim = Sim::new(open_room(), (1.5, 2.5));
+            sim.enemies = vec![enemy(9, 9.5, 2.5)];
+            let mut bot = Bot::new(4, BotSkill::Hard, seed);
+            for _ in 0..100 {
+                (sim.x, sim.y) = (1.5, 2.5);
+                let action = sim.step(&mut bot, 0.02);
+                if action.stance == Stance::Crouch {
+                    kneeled += 1;
+                    assert_eq!(action.lift, 0.0, "nobody hops on one knee");
+                    break;
+                }
+            }
+        }
+        assert!((1..20).contains(&kneeled), "{kneeled} of 20 bots kneeled");
+
+        // Close in, nobody kneels.
+        for seed in 0..20 {
+            let mut sim = Sim::new(open_room(), (1.5, 2.5));
+            sim.enemies = vec![enemy(9, 3.5, 2.5)];
+            let mut bot = Bot::new(4, BotSkill::Hard, seed);
+            for _ in 0..100 {
+                (sim.x, sim.y) = (1.5, 2.5);
+                assert_eq!(sim.step(&mut bot, 0.02).stance, Stance::Stand);
+            }
+        }
+    }
+
+    #[test]
+    fn a_roaming_bot_hops_rarely_and_lands_again() {
+        let maze = generate(2);
+        let start = maze.open_cells()[0];
+        let mut sim = Sim::new(maze, (start.0 as f32 + 0.5, start.1 as f32 + 0.5));
+        let mut bot = Bot::new(1, BotSkill::Normal, 7);
+        let (mut airborne_ticks, mut hops, mut was_up) = (0, 0, false);
+        for _ in 0..6000 {
+            let action = sim.step(&mut bot, 0.05);
+            assert!(action.lift <= crate::game::MAX_JUMP_HEIGHT + 1e-3);
+            let up = action.lift > 0.0;
+            if up && !was_up {
+                hops += 1;
+            }
+            airborne_ticks += up as usize;
+            was_up = up;
+        }
+        // 300 s of roaming at 0.04 hops a second: about a dozen.
+        assert!((2..=40).contains(&hops), "{hops} hops");
+        assert!(airborne_ticks < 6000 / 10, "in the air {airborne_ticks} of 6000 ticks");
     }
 
     #[test]

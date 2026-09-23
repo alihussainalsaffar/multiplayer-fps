@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::projectile::{GRENADES_MAX, GRENADES_START};
 use crate::game::{PickupKind, MAX_ARMOR, MAX_HEALTH, OVERHEAL_HEALTH};
 
 /// One player in a room with a single pickup of `kind` at cell (4, 1).
@@ -114,11 +115,9 @@ fn a_new_weapon_comes_loaded_and_a_known_one_gives_ammo() {
 fn ammo_is_taken_only_when_some_weapon_has_room() {
     let (mut w, id) = with_pickup(PickupKind::Ammo);
     let smg = Weapon::Smg.spec();
-    w.players
-        .get_mut(&id)
-        .unwrap()
-        .slot_mut(Weapon::Smg)
-        .reserve = smg.reserve_max;
+    let player = w.players.get_mut(&id).unwrap();
+    player.slot_mut(Weapon::Smg).reserve = smg.reserve_max;
+    player.grenades = GRENADES_MAX;
     step_on(&mut w, id, 1.0);
     assert!(
         available(&mut w, 1.1),
@@ -136,4 +135,33 @@ fn ammo_is_taken_only_when_some_weapon_has_room() {
         10 + smg.reserve_pickup
     );
     assert!(!available(&mut w, 1.2));
+}
+
+#[test]
+fn an_ammo_box_carries_a_grenade_up_to_the_most_a_player_can_hold() {
+    let (mut w, id) = with_pickup(PickupKind::Ammo);
+    assert_eq!(w.players[&id].grenades, GRENADES_START);
+    // Every gun is full: the grenade alone makes the box worth taking.
+    let smg = Weapon::Smg.spec();
+    w.players
+        .get_mut(&id)
+        .unwrap()
+        .slot_mut(Weapon::Smg)
+        .reserve = smg.reserve_max;
+    step_on(&mut w, id, 1.0);
+    assert!(!available(&mut w, 1.1));
+    assert_eq!(w.players[&id].grenades, GRENADES_START + 1);
+
+    // Topped up one at a time, never past the cap.
+    let mut t = 1.1;
+    for _ in 0..(GRENADES_MAX + 2) {
+        t += PickupKind::Ammo.respawn_time() as f64 + 0.1;
+        w.players
+            .get_mut(&id)
+            .unwrap()
+            .slot_mut(Weapon::Smg)
+            .reserve = 0;
+        step_on(&mut w, id, t);
+    }
+    assert_eq!(w.players[&id].grenades, GRENADES_MAX);
 }

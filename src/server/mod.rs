@@ -14,6 +14,8 @@
 mod bots;
 mod combat;
 mod events;
+mod grenades;
+mod history;
 mod match_flow;
 mod pickups;
 mod player;
@@ -116,6 +118,9 @@ pub(crate) const FIRE_JITTER: f64 = 0.03;
 /// A rocket starts this far ahead of the eye so it is not born inside the
 /// shooter's own hitbox.
 pub(crate) const ROCKET_NUDGE: f32 = 0.3;
+/// Seconds after a stance change during which a move may still be as fast
+/// as the old stance allowed.
+pub(crate) const STANCE_GRACE: f64 = 0.3;
 /// A rocket ignores its owner's body this long after launch.
 pub(crate) const ROCKET_OWNER_GRACE: f64 = 0.2;
 /// Longest step the simulation takes at once; a stalled process must not

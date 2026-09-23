@@ -3,10 +3,18 @@
 //! UDP delivers datagrams late, twice, out of order or not at all, and this is
 //! where that gets absorbed: stale snapshots are dropped by sequence number,
 //! repeated events by id, and the handshake is retried until it lands.
+//!
+//! `LinkSim` makes a good network bad on purpose (`--sim-lag`, `--sim-loss`):
+//! every datagram in both directions is delayed and some are dropped, so
+//! prediction, interpolation and lag compensation can be tried on a LAN.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
+use super::state::LocalPlayer;
+use crate::game::rng::Rng;
 use crate::game::{GameMode, Map};
 use crate::protocol::{ClientMessage, Event, ServerMessage, Shot, Snapshot, PROTOCOL_VERSION};
 
@@ -80,6 +88,70 @@ pub fn connect(address: &str, name: &str, skin: u8) -> Result<Connection, String
     Err("no answer from the server".into())
 }
 
+/// A simulated bad link: extra one-way delay with jitter, and random loss.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LinkSim {
+    /// Added to each direction, so the round trip grows by twice this.
+    pub lag_ms: u32,
+    /// Each datagram's delay varies by up to this much either way.
+    pub jitter_ms: u32,
+    /// 0..1: the share of datagrams dropped in each direction.
+    pub loss: f32,
+}
+
+impl LinkSim {
+    pub fn is_active(&self) -> bool {
+        self.lag_ms > 0 || self.jitter_ms > 0 || self.loss > 0.0
+    }
+}
+
+/// Datagrams held back by the simulator until they are due.
+struct Delayed {
+    sim: LinkSim,
+    rng: Rng,
+    outgoing: VecDeque<(Instant, Vec<u8>)>,
+    incoming: VecDeque<(Instant, Vec<u8>)>,
+}
+
+impl Delayed {
+    /// When a datagram sent now should arrive, or None if it is lost.
+    fn schedule(&mut self, now: Instant) -> Option<Instant> {
+        if self.rng.next_f32() < self.sim.loss {
+            return None;
+        }
+        let jitter = self.sim.jitter_ms as f32 * (self.rng.next_f32() * 2.0 - 1.0);
+        let delay = (self.sim.lag_ms as f32 + jitter).max(0.0);
+        Some(now + Duration::from_micros((delay * 1000.0) as u64))
+    }
+}
+
+/// Snapshots expected against snapshots received, over a sliding window of
+/// sequence numbers: the loss the player is actually seeing.
+#[derive(Debug, Default)]
+struct LossMeter {
+    window: VecDeque<u32>,
+}
+
+/// Sequence numbers remembered for the loss figure (about 2 s of snapshots).
+const LOSS_WINDOW: usize = 60;
+
+impl LossMeter {
+    fn record(&mut self, seq: u32) {
+        self.window.push_back(seq);
+        while self.window.len() > LOSS_WINDOW {
+            self.window.pop_front();
+        }
+    }
+
+    fn percent(&self) -> f32 {
+        let (Some(first), Some(last)) = (self.window.front(), self.window.back()) else {
+            return 0.0;
+        };
+        let expected = last.wrapping_sub(*first) as f32 + 1.0;
+        (100.0 * (1.0 - self.window.len() as f32 / expected)).clamp(0.0, 100.0)
+    }
+}
+
 /// What arrived from the server this frame.
 pub enum Incoming {
     Snapshot(Box<Snapshot>),
@@ -97,6 +169,8 @@ pub struct Net {
     last_snapshot_at: Instant,
     start: Instant,
     rtt_ms: u32,
+    sim: Option<RefCell<Delayed>>,
+    loss: LossMeter,
 }
 
 impl Net {
@@ -113,21 +187,80 @@ impl Net {
             last_snapshot_at: now,
             start: now,
             rtt_ms: 0,
+            sim: None,
+            loss: LossMeter::default(),
         }
     }
 
+    /// Degrade the link on purpose (see `LinkSim`). Inactive settings turn
+    /// the simulator off.
+    pub fn simulate(&mut self, sim: LinkSim) {
+        self.sim = sim.is_active().then(|| {
+            RefCell::new(Delayed {
+                sim,
+                rng: Rng::new(0x5114_D1A6),
+                outgoing: VecDeque::new(),
+                incoming: VecDeque::new(),
+            })
+        });
+    }
+
     pub fn send(&self, message: &ClientMessage) {
-        // A send can only fail locally (e.g. the network went away); the
-        // stalled indicator covers that, so there is nothing useful to do here.
-        let _ = self.socket.send(message.encode().as_bytes());
+        let bytes = message.encode().into_bytes();
+        match &self.sim {
+            Some(sim) => {
+                let mut sim = sim.borrow_mut();
+                if let Some(due) = sim.schedule(Instant::now()) {
+                    sim.outgoing.push_back((due, bytes));
+                }
+            }
+            // A send can only fail locally (e.g. the network went away); the
+            // stalled indicator covers that, so there is nothing useful to do.
+            None => {
+                let _ = self.socket.send(&bytes);
+            }
+        }
+    }
+
+    /// Put through whatever the simulator is holding that is now due. Held
+    /// datagrams keep their order only if their delays happen to: jitter
+    /// reorders them, as a real network does.
+    fn pump_simulator(&mut self) -> Vec<Vec<u8>> {
+        let Some(sim) = &self.sim else {
+            return Vec::new();
+        };
+        let mut sim = sim.borrow_mut();
+        let now = Instant::now();
+        while let Ok(length) = self.socket.recv(&mut self.buffer) {
+            if let Some(due) = sim.schedule(now) {
+                sim.incoming.push_back((due, self.buffer[..length].to_vec()));
+            }
+        }
+        let (due_out, held_out): (Vec<_>, Vec<_>) = sim.outgoing.drain(..).partition(|(due, _)| *due <= now);
+        sim.outgoing = held_out.into();
+        for (_, bytes) in due_out {
+            let _ = self.socket.send(&bytes);
+        }
+        let (due_in, held_in): (Vec<_>, Vec<_>) = sim.incoming.drain(..).partition(|(due, _)| *due <= now);
+        sim.incoming = held_in.into();
+        due_in.into_iter().map(|(_, bytes)| bytes).collect()
     }
 
     /// Drain every datagram that has arrived, answering pings and dropping
     /// snapshots that were overtaken by a newer one.
     pub fn poll(&mut self) -> Vec<Incoming> {
+        let datagrams: Vec<Vec<u8>> = if self.sim.is_some() {
+            self.pump_simulator()
+        } else {
+            let mut all = Vec::new();
+            while let Ok(length) = self.socket.recv(&mut self.buffer) {
+                all.push(self.buffer[..length].to_vec());
+            }
+            all
+        };
         let mut out = Vec::new();
-        while let Ok(length) = self.socket.recv(&mut self.buffer) {
-            let text = String::from_utf8_lossy(&self.buffer[..length]);
+        for datagram in datagrams {
+            let text = String::from_utf8_lossy(&datagram);
             match ServerMessage::decode(&text) {
                 Some(ServerMessage::Snapshot(snapshot)) => {
                     if self.last_snapshot.is_some_and(|last| snapshot.seq <= last) {
@@ -135,6 +268,7 @@ impl Net {
                     }
                     self.last_snapshot = Some(snapshot.seq);
                     self.last_snapshot_at = Instant::now();
+                    self.loss.record(snapshot.seq);
                     out.push(Incoming::Snapshot(snapshot));
                 }
                 Some(ServerMessage::Shot(shot)) => out.push(Incoming::Shot(shot)),
@@ -171,16 +305,18 @@ impl Net {
     }
 
     /// Send our position at the input rate, and a ping once a second.
-    pub fn tick(&mut self, x: f32, y: f32, yaw: f32, pitch: f32) {
+    pub fn tick(&mut self, me: &LocalPlayer) {
         if self.last_input.elapsed() >= INPUT_RATE {
             self.last_input = Instant::now();
             self.input_seq = self.input_seq.wrapping_add(1);
             self.send(&ClientMessage::Input {
                 seq: self.input_seq,
-                x,
-                y,
-                yaw,
-                pitch,
+                x: me.x,
+                y: me.y,
+                yaw: me.yaw,
+                pitch: me.pitch,
+                stance: me.stance,
+                lift: me.lift,
             });
         }
         if self.last_ping.elapsed() >= PING_EVERY {
@@ -190,6 +326,11 @@ impl Net {
                 rtt: self.rtt_ms,
             });
         }
+    }
+
+    /// Share of recent snapshots that never arrived, 0..100.
+    pub fn loss_percent(&self) -> f32 {
+        self.loss.percent()
     }
 
     pub fn rtt_ms(&self) -> u32 {
@@ -279,5 +420,84 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, vec![5, 6], "the late 3 must not roll the world back");
+    }
+
+    #[test]
+    fn the_loss_meter_counts_gaps_in_the_sequence() {
+        let mut meter = LossMeter::default();
+        assert_eq!(meter.percent(), 0.0);
+        for seq in (1..=20).filter(|s| s % 4 != 0) {
+            meter.record(seq);
+        }
+        // 1..=19 expected (19), 15 received.
+        let loss = meter.percent();
+        assert!((loss - 100.0 * 4.0 / 19.0).abs() < 0.01, "{loss}");
+    }
+
+    /// A loopback pair: our `Net` and a plain socket standing in for the server.
+    fn linked() -> (Net, UdpSocket) {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.connect(server.local_addr().unwrap()).unwrap();
+        client.set_nonblocking(true).unwrap();
+        server.connect(client.local_addr().unwrap()).unwrap();
+        server.set_nonblocking(true).unwrap();
+        (Net::new(client), server)
+    }
+
+    fn drain(socket: &UdpSocket) -> usize {
+        let mut buffer = [0u8; 2048];
+        let mut count = 0;
+        while socket.recv(&mut buffer).is_ok() {
+            count += 1;
+        }
+        count
+    }
+
+    #[test]
+    fn a_simulated_lag_holds_datagrams_until_they_are_due() {
+        let (mut net, server) = linked();
+        net.simulate(LinkSim {
+            lag_ms: 80,
+            ..LinkSim::default()
+        });
+        net.send(&ClientMessage::Reload);
+        net.poll();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(drain(&server), 0, "arrived before its delay");
+        std::thread::sleep(Duration::from_millis(80));
+        net.poll();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(drain(&server), 1);
+
+        // And the other way: a pong comes out only after the delay.
+        server.send(b"PONG 0").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(net.poll().is_empty());
+        std::thread::sleep(Duration::from_millis(80));
+        net.poll();
+        assert!(net.rtt_ms() > 0);
+    }
+
+    #[test]
+    fn total_simulated_loss_drops_everything_and_none_drops_nothing() {
+        let (mut net, server) = linked();
+        net.simulate(LinkSim {
+            loss: 1.0,
+            ..LinkSim::default()
+        });
+        for _ in 0..20 {
+            net.send(&ClientMessage::Reload);
+        }
+        net.poll();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(drain(&server), 0);
+
+        net.simulate(LinkSim::default());
+        for _ in 0..20 {
+            net.send(&ClientMessage::Reload);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(drain(&server), 20);
     }
 }

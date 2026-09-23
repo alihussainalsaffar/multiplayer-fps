@@ -2,9 +2,13 @@
 
 use std::net::SocketAddr;
 
+use macroquad::math::{vec3, Vec3};
+
 use crate::bot::Bot;
+use crate::game::trace::Target;
 use crate::game::weapons::ALL_WEAPONS;
-use crate::game::{Team, Weapon, MAX_HEALTH};
+use crate::game::projectile::GRENADES_START;
+use crate::game::{Stance, Team, Weapon, MAX_HEALTH};
 use crate::protocol::{PlayerSnap, FLAG_ALIVE, FLAG_BOT, FLAG_PROTECTED, FLAG_RELOADING};
 
 use super::FIRE_JITTER;
@@ -38,6 +42,16 @@ pub(crate) struct Player {
     pub yaw: f32,
     pub pitch: f32,
     pub alive: bool,
+    /// As last reported: standing, crouched or prone, and feet off the floor.
+    pub stance: Stance,
+    pub lift: f32,
+    /// The stance before the last change, and when it changed: for a moment
+    /// after one the speed check allows the faster of the two.
+    pub prev_stance: Stance,
+    pub stance_changed: f64,
+    pub grenades: u8,
+    /// Earliest time of the next grenade throw.
+    pub next_throw: f64,
     pub health: i32,
     pub armor: i32,
     pub frags: i32,
@@ -88,6 +102,12 @@ impl Player {
             yaw: 0.0,
             pitch: 0.0,
             alive: false,
+            stance: Stance::Stand,
+            lift: 0.0,
+            prev_stance: Stance::Stand,
+            stance_changed: f64::NEG_INFINITY,
+            grenades: GRENADES_START,
+            next_throw: now,
             health: 0,
             armor: 0,
             frags: 0,
@@ -149,6 +169,36 @@ impl Player {
         self.weapon = Weapon::Smg;
     }
 
+    /// Height of the eye above the floor: the stance's, plus any jump.
+    pub fn eye_height(&self) -> f32 {
+        self.stance.eye_height() + self.lift
+    }
+
+    /// Where shots, rockets and grenades leave from.
+    pub fn eye(&self) -> Vec3 {
+        vec3(self.x, self.eye_height(), self.y)
+    }
+
+    /// The tracer's view of this player, in their current pose.
+    pub fn target(&self) -> Target {
+        Target {
+            id: self.id,
+            x: self.x,
+            y: self.y,
+            stance: self.stance,
+            lift: self.lift,
+        }
+    }
+
+    /// Adopt a new stance, remembering the old one for the speed check.
+    pub fn set_stance(&mut self, stance: Stance, now: f64) {
+        if stance != self.stance {
+            self.prev_stance = self.stance;
+            self.stance_changed = now;
+            self.stance = stance;
+        }
+    }
+
     pub fn is_protected(&self, now: f64) -> bool {
         self.alive && now < self.protected_until
     }
@@ -199,6 +249,9 @@ impl Player {
             team: self.team,
             flags,
             ping: self.ping,
+            stance: self.stance,
+            lift: self.lift,
+            grenades: self.grenades,
         }
     }
 
