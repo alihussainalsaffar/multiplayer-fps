@@ -1,0 +1,102 @@
+###########################
+#.........................#
+#.###.#######.#######.###.#
+#.#.....##.......##.....#.#
+#.#.....##.......##.....#.#
+#....#...............#....#
+#.#.....##.......##.....#.#
+#.#.....#####.#####.....#.#
+#.###.#..####.####..#.###.#
+#.###.##...........##.###.#
+#.#....##.#.....#.##....#.#
+#.#....##.........##....#.#
+#.#....##...#.#...##....#.#
+#.........................#
+#.#....##...#.#...##....#.#
+#.#....##.........##....#.#
+#.#....##.#.....#.##....#.#
+#.###.##...........##.###.#
+#.###.#..####.####..#.###.#
+#.#.....#####.#####.....#.#
+#.#.....##.......##.....#.#
+#....#...............#....#
+#.#.....##.......##.....#.#
+#.#.....##.......##.....#.#
+#.###.#######.#######.###.#
+#.........................#
+###########################
+@name Reactor
+@theme facility
+@spawn 3 7
+@spawn 3 19
+@spawn 23 7
+@spawn 23 19
+@spawn 7 3
+@spawn 7 23
+@spawn 19 3
+@spawn 19 23
+@spawn 1 9
+@spawn 1 17
+@spawn 25 9
+@spawn 25 17
+@pickup mega 13 13
+@pickup railgun 13 4
+@pickup railgun 13 22
+@pickup rocket 4 13
+@pickup rocket 22 13
+@pickup shotgun 6 6
+@pickup shotgun 20 20
+@pickup smg 6 20
+@pickup smg 20 6
+@pickup armor 13 1
+@pickup armor 13 25
+@pickup health 8 8
+@pickup health 8 18
+@pickup health 18 8
+@pickup health 18 18
+@pickup ammo 1 13
+@pickup ammo 25 13
+@prop barrel 3.25 3.25 5.284
+@prop crate 4.47 3.25 3.142
+@prop terminal 6.57 7.82 4.712
+@prop barrel 10.25 6.75 4.842
+@prop terminal 10.18 4.38 0
+@prop generator 9.21 11.63 0
+@prop terminal 11.58 9.18 1.571
+@prop pipe 6.8 10.2 2.234
+@prop generator 6.79 11.6 3.142
+@prop tank 3.25 10.25 0.36
+@prop barrel 1.25 1.25 2.661
+@prop barrel 23.75 3.25 4.141
+@prop barrel 3.25 23.75 0.999
+@prop barrel 23.75 23.75 2.142
+@prop crate 22.53 3.25 6.283
+@prop crate 4.47 23.75 3.141
+@prop crate 22.53 23.75 0
+@prop terminal 20.43 7.82 4.713
+@prop terminal 6.57 19.18 1.571
+@prop terminal 20.43 19.18 1.57
+@prop barrel 16.75 6.75 4.583
+@prop barrel 10.25 20.25 1.441
+@prop barrel 16.75 20.25 1.7
+@prop terminal 16.82 4.38 3.142
+@prop terminal 10.18 22.62 -0
+@prop terminal 16.82 22.62 3.142
+@prop generator 17.79 11.63 3.142
+@prop generator 9.21 15.37 -0
+@prop generator 17.79 15.37 3.142
+@prop terminal 15.42 9.18 1.571
+@prop terminal 11.58 17.82 4.712
+@prop terminal 15.42 17.82 4.713
+@prop pipe 20.2 10.2 0.908
+@prop pipe 6.8 16.8 4.049
+@prop pipe 20.2 16.8 5.376
+@prop generator 20.21 11.6 6.283
+@prop generator 6.79 15.4 3.141
+@prop generator 20.21 15.4 0
+@prop tank 23.75 10.25 2.782
+@prop tank 3.25 16.75 5.923
+@prop tank 23.75 16.75 3.502
+@prop barrel 25.75 1.25 0.481
+@prop barrel 1.25 25.75 3.622
+@prop barrel 25.75 25.75 5.803

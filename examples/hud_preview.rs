@@ -1,0 +1,636 @@
+//! HUD and audio preview: the overlay over a stand-in world, driven by
+//! scripted situations instead of a server.
+//!
+//!   cargo run --example hud_preview [-- --tdm] [--scene N] [--size WxH]
+//!   cargo run --example hud_preview -- --shots examples/screenshots
+//!
+//! Keys: 1 play, 2 low health + reload, 3 dead, 4 scoreboard, 5 match over,
+//! 6 warmup, 7 chat. W next weapon, S stall, P spawn protection, F stats,
+//! A play the next sound, M music on/off, hold H for this list.
+//!
+//! `--shots DIR` walks every situation on a fixed clock, saves a PNG of each
+//! and exits, so screenshots are reproducible.
+
+use std::time::Instant;
+
+use macroquad::prelude::*;
+use mfps::client::audio::{Audio, SoundSource, ALL_SFX};
+use mfps::client::hud::Hud;
+use mfps::client::settings::Settings;
+use mfps::client::state::{ClientState, FxEvent, RemotePlayer, RocketView};
+use mfps::game::rng::Rng;
+use mfps::game::weapons::ALL_WEAPONS;
+use mfps::game::{GameMode, Map, MatchPhase, PickupKind, Team, Weapon};
+use mfps::protocol::{PlayerSnap, Shot, FLAG_ALIVE, FLAG_BOT};
+use mfps::rig::AnimState;
+
+const TITLE: &str = "HUD Preview";
+
+fn arg_value(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn has_flag(name: &str) -> bool {
+    std::env::args().any(|a| a == name)
+}
+
+fn conf() -> Conf {
+    let (w, h) = arg_value("--size")
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1024, 768));
+    Conf {
+        window_title: TITLE.to_string(),
+        window_width: w,
+        window_height: h,
+        window_resizable: true,
+        platform: macroquad::miniquad::conf::Platform {
+            swap_interval: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+const NAMES: [(&str, bool); 8] = [
+    ("you", false),
+    ("Viper", false),
+    ("Nova", false),
+    ("Kestrel", true),
+    ("Rook", false),
+    ("Moth", true),
+    ("Echo", false),
+    ("Sable", true),
+];
+
+struct Sim {
+    state: ClientState,
+    scene: u8,
+    t: f32,
+    tick: i32,
+    rng: Rng,
+    feed_step: usize,
+    weapon: Weapon,
+    protected_toggle: bool,
+    stalled: bool,
+}
+
+fn player(id: u32, tdm: bool) -> PlayerSnap {
+    let (name, bot) = NAMES[(id - 1) as usize];
+    let frags = [14, 9, 17, 6, 11, 3, 9, -1][(id - 1) as usize];
+    PlayerSnap {
+        id,
+        name: name.to_string(),
+        x: 0.0,
+        y: 0.0,
+        yaw: 0.0,
+        pitch: 0.0,
+        health: 100,
+        armor: 0,
+        frags,
+        deaths: [7, 8, 5, 10, 6, 12, 9, 13][(id - 1) as usize],
+        weapon: Weapon::Smg,
+        mag: 30,
+        reserve: 90,
+        owned: 0b11,
+        skin: id as u8,
+        team: if !tdm {
+            Team::None
+        } else if id % 2 == 1 {
+            Team::Blue
+        } else {
+            Team::Red
+        },
+        flags: FLAG_ALIVE | if bot { FLAG_BOT } else { 0 },
+        ping: if bot { 0 } else { [0, 24, 61, 0, 118, 0, 37, 0][(id - 1) as usize] },
+    }
+}
+
+impl Sim {
+    fn new(tdm: bool, scene: u8) -> Sim {
+        let mode = if tdm { GameMode::TeamDeathmatch } else { GameMode::Deathmatch };
+        let map = Map::generated(2);
+        let mut state = ClientState::new(1, mode, map);
+        state.scoreboard = (1..=8).map(|id| player(id, tdm)).collect();
+        let spawns = state.map.spawns.clone();
+        state.remotes = (2..=8u32)
+            .map(|id| {
+                let (x, y) = spawns[id as usize % spawns.len()];
+                RemotePlayer {
+                    snap: state.scoreboard[(id - 1) as usize].clone(),
+                    x,
+                    y,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    anim: AnimState::default(),
+                }
+            })
+            .collect();
+        let (x, y) = spawns[0];
+        state.me.x = x;
+        state.me.y = y;
+        state.me.alive = true;
+        // A couple of pickups already taken, so the map shows both states.
+        for i in [1, 4] {
+            if let Some(p) = state.pickups.get_mut(i) {
+                *p = false;
+            }
+        }
+        state.ping_ms = 24;
+        state.fps = 144.0;
+        let mut sim = Sim {
+            state,
+            scene: 0,
+            t: 0.0,
+            tick: -1,
+            rng: Rng::new(7),
+            feed_step: 0,
+            weapon: Weapon::Smg,
+            protected_toggle: false,
+            stalled: false,
+        };
+        sim.enter(scene);
+        sim
+    }
+
+    fn my_snap(&mut self) -> &mut PlayerSnap {
+        self.state.my_snap.get_or_insert_with(|| player(1, false))
+    }
+
+    fn enter(&mut self, scene: u8) {
+        self.scene = scene;
+        self.t = 0.0;
+        self.tick = -1;
+        let s = &mut self.state;
+        s.phase = MatchPhase::Live;
+        s.time_left = 272.0;
+        s.team_score = (41, 37);
+        s.chat_input = None;
+        s.me.alive = true;
+        s.me.reload = None;
+        s.me.protected = false;
+        s.me.respawn_in = 0.0;
+        let mut me = s.scoreboard[0].clone();
+        me.health = 100;
+        me.armor = 50;
+        me.weapon = Weapon::Smg;
+        me.mag = 22;
+        me.reserve = 120;
+        me.owned = 0b1_0111;
+        me.flags = FLAG_ALIVE;
+        s.me.weapon = Weapon::Smg;
+        self.weapon = Weapon::Smg;
+        s.my_snap = Some(me);
+        match scene {
+            2 => {
+                let snap = self.my_snap();
+                snap.health = 18;
+                snap.armor = 0;
+                snap.weapon = Weapon::Shotgun;
+                snap.mag = 0;
+                snap.reserve = 12;
+                snap.owned = 0b111;
+                self.state.me.weapon = Weapon::Shotgun;
+                self.weapon = Weapon::Shotgun;
+            }
+            3 => {
+                self.state.me.alive = false;
+                let snap = self.my_snap();
+                snap.health = 0;
+                snap.flags = 0;
+            }
+            5 => {
+                self.state.phase = MatchPhase::Ended;
+                self.state.time_left = 15.0;
+            }
+            6 => {
+                self.state.phase = MatchPhase::Warmup;
+                self.state.time_left = 8.0;
+            }
+            _ => {}
+        }
+    }
+
+    fn remote_pos(&self, id: u32) -> Vec2 {
+        self.state.position_of(id).unwrap_or(vec2(self.state.me.x + 3.0, self.state.me.y))
+    }
+
+    fn kill(&mut self, killer: u32, victim: u32, weapon: Weapon, headshot: bool, fx: &mut Vec<FxEvent>) {
+        fx.push(FxEvent::Kill {
+            killer,
+            victim,
+            weapon,
+            headshot,
+        });
+    }
+
+    /// Advance the script one frame and return what happened.
+    fn step(&mut self, dt: f32) -> Vec<FxEvent> {
+        let mut fx = Vec::new();
+        let first = self.tick < 0;
+        self.t += dt;
+        let t = self.t;
+        let tick = t.floor() as i32;
+        let new_second = tick != self.tick;
+        self.tick = tick;
+        let s = &mut self.state;
+        s.time += dt;
+        s.fps = 142.0 + (s.time * 1.3).sin() * 6.0;
+        s.me.since_fire += dt;
+        s.me.recoil = (s.me.recoil - dt * 5.0).max(0.0);
+        s.stalled = self.stalled;
+
+        // Everyone else wanders in small loops so the radar is alive.
+        let time = s.time;
+        for (i, r) in s.remotes.iter_mut().enumerate() {
+            let a = time * 0.6 + i as f32 * 1.7;
+            let (bx, by) = s.map.spawns[(i + 2) % s.map.spawns.len()];
+            r.x = bx + a.cos() * 0.3;
+            r.y = by + a.sin() * 0.3;
+        }
+        s.rockets = vec![RocketView {
+            id: 1,
+            pos: vec3(s.me.x + 2.0 + (time * 2.0).sin() * 1.5, 0.6, s.me.y + 1.0),
+            dir: vec3(1.0, 0.0, 0.0),
+            owner: 3,
+        }];
+
+        match self.scene {
+            1 | 4 => {
+                s.me.yaw = 0.3 + (t * 0.25).sin() * 0.8;
+                s.me.protected = self.protected_toggle || (self.scene == 1 && t < 1.5);
+                if first && self.scene == 1 {
+                    fx.push(FxEvent::Announce { text: "Nova joined the game".into() });
+                    fx.push(FxEvent::Spawn {
+                        player: 1,
+                        x: s.me.x,
+                        y: s.me.y,
+                    });
+                }
+                if self.scene == 1 {
+                    // Firing in bursts.
+                    if (t * 11.0).floor() != ((t - dt) * 11.0).floor() && t.fract() < 0.35 {
+                        s.me.since_fire = 0.0;
+                        s.me.recoil = 1.0;
+                        let origin = (s.me.x, 0.64, s.me.y);
+                        fx.push(FxEvent::Shot {
+                            shot: Shot {
+                                shooter: 1,
+                                weapon: s.me.weapon,
+                                seed: 1,
+                                origin,
+                                yaw: s.me.yaw,
+                                pitch: 0.0,
+                            },
+                            mine: true,
+                        });
+                        if let Some(snap) = &mut s.my_snap {
+                            snap.mag = if snap.mag <= 1 { 30 } else { snap.mag - 1 };
+                        }
+                    }
+                }
+                if new_second && self.scene == 1 {
+                    self.script_second(tick, &mut fx);
+                }
+                if first && self.scene == 4 {
+                    for k in 0..3 {
+                        self.script_second(k, &mut fx);
+                    }
+                }
+            }
+            2 => {
+                let cycle = t % 3.5;
+                let a = self.rng.range(-3.1, 3.1);
+                let s = &mut self.state;
+                if cycle < 1.9 {
+                    s.me.reload = Some(cycle / 1.9);
+                    if cycle < dt {
+                        fx.push(FxEvent::Reload { weapon: Weapon::Shotgun });
+                    }
+                } else {
+                    s.me.reload = None;
+                    if (cycle - 2.6).abs() < dt * 0.5 {
+                        fx.push(FxEvent::DryFire);
+                    }
+                }
+                s.me.yaw = 0.0;
+                if new_second && tick % 2 == 0 {
+                    let from = vec2(s.me.x + a.cos() * 5.0, s.me.y + a.sin() * 5.0);
+                    fx.push(FxEvent::Hurt { from: Some(from), damage: 12 });
+                }
+            }
+            3 => {
+                if first {
+                    let from = self.remote_pos(4);
+                    fx.push(FxEvent::Hurt { from: Some(from), damage: 80 });
+                    self.kill(1, 7, Weapon::Smg, false, &mut fx);
+                    self.kill(4, 1, Weapon::Railgun, true, &mut fx);
+                    if let Some(k) = self.state.scoreboard.iter_mut().find(|p| p.id == 4) {
+                        k.health = 64;
+                        k.armor = 25;
+                    }
+                }
+                self.state.me.respawn_in = (2.5 - t % 3.2).max(0.0);
+            }
+            5 => {
+                if first {
+                    fx.push(FxEvent::PhaseChanged { phase: MatchPhase::Ended });
+                    let text = if self.state.mode.has_teams() { "Red team wins 41 to 37" } else { "Nova wins with 17 frags" };
+                    fx.push(FxEvent::Announce { text: text.into() });
+                }
+                self.state.time_left = (15.0 - t).max(0.0);
+            }
+            6 => {
+                let cycle = t % 11.0;
+                let s = &mut self.state;
+                if cycle < 8.0 {
+                    if s.phase != MatchPhase::Warmup || first {
+                        s.phase = MatchPhase::Warmup;
+                        fx.push(FxEvent::PhaseChanged { phase: MatchPhase::Warmup });
+                        fx.push(FxEvent::Announce { text: "The match starts in 8 seconds".into() });
+                    }
+                    s.time_left = 8.0 - cycle;
+                } else {
+                    if s.phase != MatchPhase::Live {
+                        s.phase = MatchPhase::Live;
+                        fx.push(FxEvent::PhaseChanged { phase: MatchPhase::Live });
+                        fx.push(FxEvent::Announce { text: "Deathmatch: fight! First to 25 frags".into() });
+                    }
+                    s.time_left = 300.0 - (cycle - 8.0);
+                }
+            }
+            7 => {
+                if first {
+                    let lines: [(u32, &str); 5] = [
+                        (2, "anyone seen the rocket launcher?"),
+                        (5, "north corridor, by the mega"),
+                        (1, "on my way"),
+                        (7, "rail spawned"),
+                        (3, "nice shot"),
+                    ];
+                    for (player, text) in lines {
+                        fx.push(FxEvent::Chat { player, text: text.into() });
+                    }
+                }
+                let full = "gg, that rail was filthy";
+                let n = ((t * 12.0) as usize).min(full.len());
+                self.state.chat_input = Some(full[..n].to_string());
+            }
+            _ => {}
+        }
+        fx
+    }
+
+    /// One second of scene 1: a hit, a feed line, a hurt, now and then chat.
+    fn script_second(&mut self, tick: i32, fx: &mut Vec<FxEvent>) {
+        let victim = 2 + (tick as u32 % 7);
+        fx.push(FxEvent::HitConfirmed {
+            victim,
+            damage: 10 + (tick % 3) * 7,
+            headshot: tick % 3 == 2,
+        });
+        let script: [(u32, u32, Weapon, bool); 7] = [
+            (1, 3, Weapon::Smg, false),
+            (2, 5, Weapon::Shotgun, false),
+            (6, 4, Weapon::Railgun, true),
+            (7, 7, Weapon::Rocket, false),
+            (1, 8, Weapon::Railgun, true),
+            (0, 6, Weapon::Pistol, false),
+            (3, 1, Weapon::Rocket, false),
+        ];
+        let (k, v, w, h) = script[self.feed_step % script.len()];
+        self.feed_step += 1;
+        self.kill(k, v, w, h, fx);
+
+        let a = self.rng.range(-std::f32::consts::PI, std::f32::consts::PI);
+        let me = vec2(self.state.me.x, self.state.me.y);
+        fx.push(FxEvent::Hurt {
+            from: Some(me + vec2(a.cos(), a.sin()) * 6.0),
+            damage: 8 + (tick % 4) * 6,
+        });
+        let from = self.remote_pos(victim);
+        fx.push(FxEvent::Footstep {
+            pos: vec3(from.x, 0.0, from.y),
+            mine: false,
+        });
+        if tick % 3 == 1 {
+            fx.push(FxEvent::Chat {
+                player: 2 + (tick as u32 % 5),
+                text: ["nice", "where is everyone", "rockets up", "gg"][tick as usize % 4].into(),
+            });
+        }
+        if tick % 4 == 2 {
+            let kinds = [PickupKind::Armor, PickupKind::Health, PickupKind::Weapon(Weapon::Railgun), PickupKind::Ammo];
+            fx.push(FxEvent::Pickup {
+                player: 1,
+                spot: 0,
+                kind: kinds[(tick / 4) as usize % kinds.len()],
+            });
+        }
+    }
+
+    fn next_weapon(&mut self, fx: &mut Vec<FxEvent>) {
+        let i = ALL_WEAPONS.iter().position(|&w| w == self.weapon).unwrap_or(0);
+        self.weapon = ALL_WEAPONS[(i + 1) % ALL_WEAPONS.len()];
+        self.state.me.weapon = self.weapon;
+        let weapon = self.weapon;
+        let snap = self.my_snap();
+        snap.weapon = weapon;
+        snap.owned |= weapon.bit();
+        snap.mag = weapon.spec().magazine;
+        snap.reserve = weapon.spec().reserve_pickup;
+        fx.push(FxEvent::Switch { weapon });
+    }
+}
+
+/// The stand-in world: a ceiling and floor gradient and two wall slabs, with
+/// both bright and dark areas so HUD contrast can be judged.
+fn draw_world(sky: &Texture2D, floor: &Texture2D) {
+    let (w, h) = (screen_width(), screen_height());
+    let params = |dh: f32| DrawTextureParams {
+        dest_size: Some(vec2(w, dh)),
+        ..Default::default()
+    };
+    draw_texture_ex(sky, 0.0, 0.0, WHITE, params(h * 0.5));
+    draw_texture_ex(floor, 0.0, h * 0.5, WHITE, params(h * 0.5));
+    let wall = Color::new(0.42, 0.40, 0.37, 1.0);
+    let wall_dark = Color::new(0.26, 0.25, 0.24, 1.0);
+    draw_triangle(vec2(0.0, 0.0), vec2(w * 0.3, h * 0.3), vec2(0.0, h), wall);
+    draw_triangle(vec2(w * 0.3, h * 0.3), vec2(w * 0.3, h * 0.7), vec2(0.0, h), wall);
+    draw_triangle(vec2(w, 0.0), vec2(w * 0.72, h * 0.34), vec2(w, h), wall_dark);
+    draw_triangle(vec2(w * 0.72, h * 0.34), vec2(w * 0.72, h * 0.66), vec2(w, h), wall_dark);
+    draw_rectangle(w * 0.3, h * 0.3, w * 0.42, h * 0.4, Color::new(0.33, 0.33, 0.35, 1.0));
+}
+
+fn gradient(top: [u8; 3], bottom: [u8; 3]) -> Texture2D {
+    let bytes = [top[0], top[1], top[2], 255, bottom[0], bottom[1], bottom[2], 255];
+    let t = Texture2D::from_rgba8(1, 2, &bytes);
+    t.set_filter(FilterMode::Linear);
+    t
+}
+
+fn save_png(path: &str) {
+    let mut image = get_screen_data();
+    // The default framebuffer has no meaningful alpha; make it opaque.
+    for px in image.bytes.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    image.export_png(path);
+    println!("saved {path}");
+}
+
+#[macroquad::main(conf)]
+async fn main() {
+    let mut tdm = has_flag("--tdm");
+    let shots_dir = arg_value("--shots");
+    let start_scene: u8 = arg_value("--scene").and_then(|s| s.parse().ok()).unwrap_or(1);
+
+    let loading = Instant::now();
+    let mut hud = Hud::load().await;
+    let fonts = hud.fonts_loaded();
+    let mut audio = Audio::load().await;
+    println!("loaded in {:.2}s; fonts: hud={} ui={}", loading.elapsed().as_secs_f32(), fonts.0, fonts.1);
+    let report = audio.report();
+    for source in [SoundSource::File, SoundSource::Fallback, SoundSource::Missing] {
+        let names: Vec<&str> = report.iter().filter(|(_, s)| *s == source).map(|(x, _)| x.file()).collect();
+        println!("sounds {:?} ({}): {}", source, names.len(), names.join(" "));
+    }
+    println!("music battle.ogg: {}", if audio.has_music() { "loaded" } else { "missing" });
+
+    let mut settings = Settings::default();
+    let sky = gradient([22, 26, 34], [58, 62, 70]);
+    let floor = gradient([46, 43, 40], [18, 18, 18]);
+    let mut sim = Sim::new(tdm, start_scene);
+    let mut sound_cursor = 0usize;
+    let mut music_on = true;
+
+    // Fixed-clock capture plan: (file, scene, tdm, stalled, seconds into the scene).
+    let plan: Vec<(&str, u8, bool, bool, f32)> = vec![
+        ("hud-play-dm", 1, false, false, 4.06),
+        ("hud-play-tdm", 1, true, false, 5.06),
+        ("hud-spawn-protection", 1, false, false, 0.6),
+        ("hud-low-health-reload", 2, false, false, 1.0),
+        ("hud-reload-prompt", 2, false, false, 2.3),
+        ("hud-dead", 3, false, false, 1.2),
+        ("hud-scoreboard-dm", 4, false, false, 0.6),
+        ("hud-scoreboard-tdm", 4, true, false, 0.6),
+        ("hud-match-over", 5, false, false, 1.0),
+        ("hud-match-over-tdm", 5, true, false, 1.0),
+        ("hud-warmup-countdown", 6, false, false, 5.6),
+        ("hud-fight-banner", 6, false, false, 8.3),
+        ("hud-chat", 7, false, false, 1.7),
+        ("hud-stalled", 1, false, true, 2.5),
+    ];
+    let mut plan_index = 0;
+    if let Some(dir) = &shots_dir {
+        let _ = std::fs::create_dir_all(dir);
+        let (_, scene, t, stalled, _) = plan[0];
+        sim = Sim::new(t, scene);
+        sim.stalled = stalled;
+    }
+    let mut draw_times: Vec<f32> = Vec::new();
+
+    loop {
+        let fixed = shots_dir.is_some();
+        let dt = if fixed { 1.0 / 60.0 } else { get_frame_time().min(0.05) };
+        let mut extra = Vec::new();
+
+        if !fixed {
+            for (key, scene) in [
+                (KeyCode::Key1, 1),
+                (KeyCode::Key2, 2),
+                (KeyCode::Key3, 3),
+                (KeyCode::Key4, 4),
+                (KeyCode::Key5, 5),
+                (KeyCode::Key6, 6),
+                (KeyCode::Key7, 7),
+            ] {
+                if is_key_pressed(key) {
+                    sim = Sim::new(tdm, scene);
+                    hud = Hud::load().await;
+                }
+            }
+            if is_key_pressed(KeyCode::T) {
+                tdm = !tdm;
+                sim = Sim::new(tdm, sim.scene);
+                hud = Hud::load().await;
+            }
+            if is_key_pressed(KeyCode::W) {
+                sim.next_weapon(&mut extra);
+            }
+            if is_key_pressed(KeyCode::S) {
+                sim.stalled = !sim.stalled;
+            }
+            if is_key_pressed(KeyCode::P) {
+                sim.protected_toggle = !sim.protected_toggle;
+            }
+            if is_key_pressed(KeyCode::F) {
+                settings.show_fps = !settings.show_fps;
+            }
+            if is_key_pressed(KeyCode::M) {
+                music_on = !music_on;
+                settings.music_volume = if music_on { Settings::default().music_volume } else { 0.0 };
+            }
+            if is_key_pressed(KeyCode::A) {
+                let sfx = ALL_SFX[sound_cursor % ALL_SFX.len()];
+                sound_cursor += 1;
+                let played = audio.play(sfx, 1.0, &settings, true);
+                println!("sound {:<14} {:?} played={played}", sfx.file(), report[sfx.index()].1);
+            }
+            if is_key_pressed(KeyCode::Escape) {
+                break;
+            }
+        }
+
+        let mut events = sim.step(dt);
+        events.extend(extra);
+        for event in &events {
+            hud.handle(event, &sim.state);
+            audio.handle(event, &sim.state, &settings);
+        }
+        hud.update(dt);
+        audio.update(dt, &sim.state, &settings);
+
+        clear_background(BLACK);
+        set_default_camera();
+        draw_world(&sky, &floor);
+        let show_scores = sim.scene == 4 || (!fixed && is_key_down(KeyCode::Tab));
+        let started = Instant::now();
+        hud.draw(&sim.state, &settings, show_scores);
+        draw_times.push(started.elapsed().as_secs_f32() * 1000.0);
+
+        if !fixed && is_key_down(KeyCode::H) {
+            let help = "1 play  2 low+reload  3 dead  4 scores  5 over  6 warmup  7 chat | T tdm  W weapon  S stall  P protect  F stats  A sound  M music";
+            draw_rectangle(0.0, screen_height() - 30.0, screen_width(), 30.0, Color::new(0.0, 0.0, 0.0, 0.8));
+            draw_text(help, 10.0, screen_height() - 10.0, 18.0, WHITE);
+        }
+
+        if let Some(dir) = &shots_dir {
+            let (name, _, _, _, at) = plan[plan_index];
+            if sim.t >= at {
+                save_png(&format!("{dir}/{name}.png"));
+                plan_index += 1;
+                if plan_index == plan.len() {
+                    break;
+                }
+                let (_, scene, t, stalled, _) = plan[plan_index];
+                sim = Sim::new(t, scene);
+                sim.stalled = stalled;
+                // A fresh HUD per situation, so one shot's feed and chat do
+                // not leak into the next.
+                hud = Hud::load().await;
+            }
+        }
+        next_frame().await;
+    }
+
+    if !draw_times.is_empty() {
+        draw_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median = draw_times[draw_times.len() / 2];
+        let p99 = draw_times[(draw_times.len() * 99 / 100).min(draw_times.len() - 1)];
+        println!("hud.draw cpu: median {median:.3} ms, p99 {p99:.3} ms over {} frames", draw_times.len());
+    }
+}

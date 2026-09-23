@@ -5,6 +5,7 @@
 //! removing walls at dead ends creates loops and makes a level *easier*,
 //! so higher levels braid less and keep more dead ends.
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Maze {
     pub width: usize,
     pub height: usize,

@@ -1,8 +1,12 @@
 pub mod assets;
 pub mod bot;
+pub mod client;
+pub mod game;
 pub mod hosts;
 pub mod launcher;
 pub mod maze;
 pub mod mesh3d;
 pub mod obj;
 pub mod protocol;
+pub mod rig;
+pub mod server;

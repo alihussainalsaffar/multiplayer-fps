@@ -62,6 +62,118 @@ Optional projectile shape.
 
 ---
 
+# Extended model set (sub-folders)
+
+Everything below lives in `characters/`, `weapons/`, `pickups/` and
+`props/<theme>/`. Every pack is by **Kenney (Kenney Vleugels / www.kenney.nl)**
+and every pack's own `License.txt` reads, verbatim:
+"License: (Creative Commons Zero, CC0)" /
+"http://creativecommons.org/publicdomain/zero/1.0/" /
+"You can use this content for personal, educational, and commercial purposes." /
+"Support by crediting 'Kenney' or 'www.kenney.nl' (this is not a requirement)".
+
+**Changes made, common to every file below** (geometry, normals, UVs, groups
+and material names are untouched):
+
+1. Each `.obj`/`.mtl` was copied from the pack's `Models/OBJ format/` folder and
+   renamed to its game role (the table in each section gives the original name).
+2. The OBJ's `mtllib` line was rewritten to the new `.mtl` filename.
+3. The MTL's `map_Kd Textures/<file>.png` was rewritten to a plain filename in
+   the same folder, and the PNG was copied next to it, **unmodified** (no
+   resizing). Where one folder mixes packs, the pack's `colormap.png` is
+   renamed `<pack>-colormap.png` so the files do not collide.
+4. Space Kit MTLs have no `map_Kd` (flat `Kd` colours only) and were copied
+   unchanged apart from the rename.
+
+`MANIFEST.md` lists per-file triangle counts, bounds and facing.
+
+## Blocky Characters 2.0 — `characters/`
+
+- **What:** all 18 humanoids in the pack, `character-a` … `character-r`, each
+  with its own skin texture `texture-a.png` … `texture-r.png` (all 18 are
+  different images, so none could be shared; `texture-a.png` is byte-identical
+  to the top-level `character.png`).
+- **Source page:** https://kenney.nl/assets/blocky-characters
+- **Downloaded from:** https://kenney.nl/media/pages/assets/blocky-characters/8369c0cf30-1749547469/kenney_blocky-characters_20.zip
+- **Licence:** CC0 1.0 Universal (see above).
+- **Changes:** file names kept (`character-<letter>.obj/.mtl`); only the
+  `map_Kd` path changed from `Textures/texture-<letter>.png` to
+  `texture-<letter>.png`.
+
+## Blaster Kit 2.1 — `weapons/`, `pickups/ammo`, `props/facility/crate`
+
+- **Source page:** https://kenney.nl/assets/blaster-kit
+- **Downloaded from:** https://kenney.nl/media/pages/assets/blaster-kit/261d80a716-1753959510/kenney_blaster-kit_2.1.zip
+- **Licence:** CC0 1.0 Universal (see above).
+
+| Shipped as | Original | Texture |
+|---|---|---|
+| `weapons/pistol.obj` | `blaster-k.obj` | `weapons/colormap.png` |
+| `weapons/smg.obj` | `blaster-n.obj` | `weapons/colormap.png` |
+| `weapons/shotgun.obj` | `blaster-o.obj` | `weapons/colormap.png` |
+| `weapons/railgun.obj` | `blaster-f.obj` | `weapons/colormap.png` |
+| `weapons/rocket.obj` | `blaster-h.obj` | `weapons/colormap.png` |
+| `weapons/rocket-projectile.obj` | `grenade-a.obj` | `weapons/colormap.png` |
+| `pickups/ammo.obj` | `crate-small.obj` | `pickups/blaster-colormap.png` |
+| `props/facility/crate.obj` | `crate-medium.obj` | `props/facility/blaster-colormap.png` |
+
+## Platformer Kit 4.1 — `pickups/health`, `props/dungeon/crate`
+
+- **Source page:** https://kenney.nl/assets/platformer-kit
+- **Downloaded from:** https://kenney.nl/media/pages/assets/platformer-kit/1585cf62b4-1775122253/kenney_platformer-kit.zip
+- **Licence:** CC0 1.0 Universal (see above).
+- `pickups/health.obj` ← `heart.obj`; `props/dungeon/crate.obj` ← `crate.obj`;
+  texture `colormap.png` → `platformer-colormap.png`.
+
+## Mini Dungeon 2.0 — `pickups/armor`, `props/dungeon/barrel`, `props/dungeon/rubble`
+
+- **Source page:** https://kenney.nl/assets/mini-dungeon
+- **Downloaded from:** https://kenney.nl/media/pages/assets/mini-dungeon/6cd72dc849-1785314274/kenney_mini-dungeon.zip
+- **Licence:** CC0 1.0 Universal (see above).
+- `pickups/armor.obj` ← `shield-round.obj`; `props/dungeon/barrel.obj` ←
+  `barrel.obj`; `props/dungeon/rubble.obj` ← `stones.obj`; texture
+  `colormap.png` → `minidungeon-colormap.png`.
+
+## Graveyard Kit 5.0 — `props/dungeon/pillar`, `brazier`, `lantern`
+
+- **Source page:** https://kenney.nl/assets/graveyard-kit
+- **Downloaded from:** https://kenney.nl/media/pages/assets/graveyard-kit/ba8d4b4517-1760691807/kenney_graveyard-kit_5.0.zip
+- **Licence:** CC0 1.0 Universal (see above).
+- `pillar.obj` ← `pillar-small.obj`; `brazier.obj` ← `fire-basket.obj`;
+  `lantern.obj` ← `lantern-candle.obj`; texture `colormap.png` →
+  `graveyard-colormap.png`.
+
+## Space Station Kit 1.0 — `props/facility/barrel`, `tank`, `terminal`, `props/neon/beacon`
+
+- **Source page:** https://kenney.nl/assets/space-station-kit
+- **Downloaded from:** https://kenney.nl/media/pages/assets/space-station-kit/6475288f2e-1712749919/kenney_space-station-kit.zip
+- **Licence:** CC0 1.0 Universal (see above).
+- `props/facility/barrel.obj` ← `container.obj`; `props/facility/tank.obj` ←
+  `container-tall.obj`; `props/facility/terminal.obj` ← `computer.obj`;
+  `props/neon/beacon.obj` ← `pipe-ring-colored.obj`; texture `colormap.png` →
+  `station-colormap.png` (in both `props/facility/` and `props/neon/`).
+
+## Space Kit 2.0 — `props/facility/generator`, `pipe`, `props/neon/antenna`
+
+- **Source page:** https://kenney.nl/assets/space-kit
+- **Downloaded from:** https://kenney.nl/media/pages/assets/space-kit/20874c75ac-1677698978/kenney_space-kit.zip
+- **Licence:** CC0 1.0 Universal (see above).
+- `props/facility/generator.obj` ← `machine_generator.obj`;
+  `props/facility/pipe.obj` ← `pipe_supportHigh.obj`;
+  `props/neon/antenna.obj` ← `machine_wireless.obj`. No textures: these MTLs
+  carry flat `Kd` colours only and were copied unchanged except for the rename.
+
+## Prototype Kit 1.0 — `props/neon/pylon`, `pillar`, `cube`
+
+- **Source page:** https://kenney.nl/assets/prototype-kit
+- **Downloaded from:** https://kenney.nl/media/pages/assets/prototype-kit/4d3b7073ed-1724832076/kenney_prototype-kit.zip
+- **Licence:** CC0 1.0 Universal (see above).
+- `pylon.obj` ← `column-rounded.obj`; `pillar.obj` ← `column-triangle.obj`;
+  `cube.obj` ← `crate-color.obj`; texture `colormap.png` →
+  `prototype-colormap.png`.
+
+---
+
 ## Note on the OBJ files
 
 Kenney's OBJ exports write vertex lines with six values — `v x y z r g b` —

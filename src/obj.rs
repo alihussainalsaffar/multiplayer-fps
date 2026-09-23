@@ -27,6 +27,9 @@ const AMBIENT: f32 = 0.62;
 /// macroquad indexes with `u16`, so this is the hard ceiling for one model.
 const MAX_VERTICES: usize = 65536;
 
+/// Where [`load_groups`] puts faces that come before any `g`.
+const DEFAULT_GROUP: &str = "default";
+
 /// What an OBJ told us, beyond the geometry itself.
 #[derive(Clone, Debug)]
 pub struct ObjInfo {
@@ -65,6 +68,66 @@ pub enum Axis {
 /// no faces, an index out of range, a number that will not parse, or more
 /// unique vertices than a `u16` index buffer can address.
 pub fn load(obj: &str, mtl: Option<&str>) -> Result<Loaded, String> {
+    let parsed = parse(obj, mtl, false)?;
+    // Unsplit, every face went to the one builder, so there is exactly one.
+    let Some((_, builder)) = parsed.groups.into_iter().next() else {
+        return Err("obj has no faces (no `f` lines)".to_string());
+    };
+    Ok(Loaded {
+        info: ObjInfo {
+            min: builder.min,
+            max: builder.max,
+            triangles: builder.triangles,
+            had_normals: parsed.had_normals,
+            had_uvs: parsed.had_uvs,
+            textures: parsed.textures,
+        },
+        model: builder.model,
+    })
+}
+
+/// One `g` group of an OBJ, with its own geometry and bounds.
+pub struct Group {
+    pub name: String,
+    pub model: Model,
+    /// Axis-aligned bounds of this group alone, in the file's raw space.
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// Like [`load`], but split by `g` group, in first-seen order. Faces before
+/// any `g` go into a group named "default"; a group named twice is one group;
+/// a group with no faces is dropped. Each group is its own index buffer, so
+/// the `u16` ceiling applies per group.
+///
+/// Vertices are shaded exactly as [`load`] shades them - same material, same
+/// fake light, same UV flip - because the two share one parser.
+pub fn load_groups(obj: &str, mtl: Option<&str>) -> Result<Vec<Group>, String> {
+    let parsed = parse(obj, mtl, true)?;
+    Ok(parsed
+        .groups
+        .into_iter()
+        .map(|(name, builder)| Group {
+            name,
+            min: builder.min,
+            max: builder.max,
+            model: builder.model,
+        })
+        .collect())
+}
+
+/// What one pass over an OBJ produced, before it is shaped into a
+/// [`Loaded`] or a list of [`Group`]s. Holds only groups that got a face.
+struct Parsed {
+    groups: Vec<(String, Builder)>,
+    had_normals: bool,
+    had_uvs: bool,
+    textures: Vec<String>,
+}
+
+/// The one OBJ parser behind [`load`] and [`load_groups`]. With `split` off,
+/// `g` is ignored and every face lands in a single builder.
+fn parse(obj: &str, mtl: Option<&str>, split: bool) -> Result<Parsed, String> {
     let (materials, textures) = match mtl {
         Some(text) => parse_mtl(text)?,
         None => (HashMap::new(), Vec::new()),
@@ -84,7 +147,10 @@ pub fn load(obj: &str, mtl: Option<&str>) -> Result<Loaded, String> {
     let mut slots: HashMap<String, u32> = HashMap::new();
     let mut material: u32 = 0;
 
-    let mut builder = Builder::new();
+    // Positions, uvs and normals are file-global in OBJ, so only the output
+    // is split: each group de-duplicates into its own vertex list.
+    let mut groups: Vec<(String, Builder)> = vec![(DEFAULT_GROUP.to_string(), Builder::new())];
+    let mut current = 0;
     let mut had_normals = false;
     let mut had_uvs = false;
 
@@ -134,6 +200,23 @@ pub fn load(obj: &str, mtl: Option<&str>) -> Result<Loaded, String> {
                     (palette.len() - 1) as u32
                 });
             }
+            "g" if split => {
+                // `g a b` puts a face in both groups; nothing we load does
+                // that, so the whole list is taken as one name. A bare `g`
+                // returns to the default group, as the format says.
+                let name = if rest.is_empty() {
+                    DEFAULT_GROUP.to_string()
+                } else {
+                    rest.join(" ")
+                };
+                current = match groups.iter().position(|(seen, _)| *seen == name) {
+                    Some(index) => index,
+                    None => {
+                        groups.push((name, Builder::new()));
+                        groups.len() - 1
+                    }
+                };
+            }
             "f" => {
                 let source = Source {
                     positions: &positions,
@@ -153,10 +236,13 @@ pub fn load(obj: &str, mtl: Option<&str>) -> Result<Loaded, String> {
                 }
                 had_uvs |= refs.iter().any(|r| r.uv.is_some());
                 had_normals |= refs.iter().any(|r| r.normal.is_some());
-                builder.face(&source, &refs, material, palette[material as usize])?;
+                groups[current]
+                    .1
+                    .face(&source, &refs, material, palette[material as usize])?;
             }
             // `mtllib` is handled by the caller passing the text in, and
-            // `o`/`g`/`s` only matter to a renderer that keeps groups apart.
+            // `o`/`s` (and `g` when not splitting) only matter to a renderer
+            // that keeps groups apart.
             _ => {}
         }
     }
@@ -164,20 +250,16 @@ pub fn load(obj: &str, mtl: Option<&str>) -> Result<Loaded, String> {
     if positions.is_empty() {
         return Err("obj has no vertices (no `v` lines)".to_string());
     }
-    if builder.triangles == 0 {
+    groups.retain(|(_, builder)| builder.triangles > 0);
+    if groups.is_empty() {
         return Err("obj has no faces (no `f` lines)".to_string());
     }
 
-    Ok(Loaded {
-        info: ObjInfo {
-            min: builder.min,
-            max: builder.max,
-            triangles: builder.triangles,
-            had_normals,
-            had_uvs,
-            textures,
-        },
-        model: builder.model,
+    Ok(Parsed {
+        groups,
+        had_normals,
+        had_uvs,
+        textures,
     })
 }
 
@@ -854,6 +936,114 @@ f 1 3 4
         let error = load(&obj, None).err().expect("must refuse");
         assert!(error.contains("65536"), "unhelpful message: {error}");
         assert!(error.contains("lower-poly"), "unhelpful message: {error}");
+    }
+
+    /// Two groups sharing corners, with faces before any `g` and a group that
+    /// is reopened later, so every routing rule is exercised at once.
+    const GROUPED: &str = "\
+mtllib bits.mtl
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0 0 5
+vt 0 0
+vt 1 0
+vt 1 1
+vn 0 0 1
+usemtl red
+f 1 2 3
+g left
+f 1/1/1 2/2/1 3/3/1
+g right
+usemtl blue
+f 1 3 4
+g empty
+g left
+f 1 2 5
+";
+
+    const GROUPED_MTL: &str = "newmtl red\nKd 1 0 0\nnewmtl blue\nKd 0 0 1\n";
+
+    #[test]
+    fn groups_split_in_first_seen_order() {
+        let groups = load_groups(GROUPED, Some(GROUPED_MTL)).expect("parses");
+        let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+        // `empty` got no face, so it is not a group worth drawing.
+        assert_eq!(names, ["default", "left", "right"]);
+        let triangles: Vec<usize> = groups.iter().map(|g| g.model.triangle_count()).collect();
+        assert_eq!(
+            triangles,
+            [1, 2, 1],
+            "reopened `left` did not collect both faces"
+        );
+        // Each group is its own index buffer: indices never point past it.
+        for group in &groups {
+            let len = group.model.vertices.len() as u16;
+            assert!(
+                group.model.indices.iter().all(|&i| i < len),
+                "{}",
+                group.name
+            );
+        }
+        // Bounds are per group: only `left` reaches the vertex at z = 5.
+        assert_eq!(groups[1].min, Vec3::ZERO);
+        assert_eq!(groups[1].max, vec3(1.0, 1.0, 5.0));
+        assert_eq!(groups[2].max, vec3(1.0, 1.0, 0.0));
+        assert_eq!(groups[2].min, Vec3::ZERO);
+    }
+
+    #[test]
+    fn groups_shade_exactly_like_load() {
+        let whole = load(GROUPED, Some(GROUPED_MTL)).expect("parses");
+        let groups = load_groups(GROUPED, Some(GROUPED_MTL)).expect("parses");
+        // Every grouped vertex must exist, bit for bit, in the unsplit model:
+        // same material, same light, same flipped uv.
+        let mut total = 0;
+        for group in &groups {
+            for vertex in &group.model.vertices {
+                let found = whole.model.vertices.iter().any(|w| {
+                    w.position == vertex.position
+                        && w.uv == vertex.uv
+                        && w.color == vertex.color
+                        && w.normal == vertex.normal
+                });
+                assert!(found, "{} has a vertex `load` never made", group.name);
+            }
+            total += group.model.triangle_count();
+        }
+        assert_eq!(total, whole.info.triangles);
+        // The textured face's uv (1, 0) arrives flipped to (1, 1).
+        assert!(groups[1]
+            .model
+            .vertices
+            .iter()
+            .any(|v| (v.uv - vec2(1.0, 1.0)).length() < 1e-6));
+        // `right` switched to blue before its face.
+        for vertex in &groups[2].model.vertices {
+            let [r, _, b, _] = vertex.color;
+            assert!(r == 0 && b > 0, "right is {:?}", vertex.color);
+        }
+    }
+
+    #[test]
+    fn load_ignores_groups() {
+        // The unsplit loader must be unchanged by `g`: one model, all faces.
+        let loaded = load(GROUPED, Some(GROUPED_MTL)).expect("parses");
+        assert_eq!(loaded.info.triangles, 4);
+        assert_eq!(loaded.info.max, vec3(1.0, 1.0, 5.0));
+    }
+
+    #[test]
+    fn groups_without_a_g_are_one_default_group() {
+        let groups = load_groups(TRIANGLE.replace("g thing\n", "").as_str(), None).expect("parses");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "default");
+        assert!(
+            load_groups("v 0 0 0\nv 1 0 0\ng a\n", None).is_err(),
+            "no faces"
+        );
+        assert!(load_groups("g a\n", None).is_err(), "no vertices");
     }
 
     #[test]

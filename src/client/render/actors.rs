@@ -1,0 +1,517 @@
+//! Everything in the level that moves: other players, the guns in their
+//! hands, pickups and rockets.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use macroquad::prelude::*;
+
+use super::batch::{billboard, flat, rgba, ribbon};
+use super::library::{Library, Mdl, Sprite, UNTEXTURED};
+use super::viewmodel::layout;
+use super::world::line_width;
+use super::{Batches, View};
+use crate::client::effects::{pickup_color, Effects, FLASH_TIME};
+use crate::client::state::{ClientState, RemotePlayer};
+use crate::game::trace::clear_line;
+use crate::game::{PickupKind, Team, Weapon};
+use crate::protocol::FLAG_PROTECTED;
+
+/// Seconds a body lies still before it sinks, and how long the sinking takes.
+const SINK_DELAY: f32 = 1.6;
+const SINK_TIME: f32 = 1.2;
+/// World scale of a held gun relative to its raw model: the Kenney blasters
+/// and characters share a scale, and the characters are shrunk by about this.
+const HELD_GUN: f32 = 0.27;
+/// Eyeball radius and hover height.
+const EYE_RADIUS: f32 = 0.2;
+const EYE_HOVER: f32 = 0.5;
+
+/// Model-to-world for a player standing at (x, z) facing `yaw`: the models
+/// face -Z, a yaw of `a` looks along (cos a, 0, sin a).
+pub fn heading(x: f32, y: f32, z: f32, yaw: f32) -> Mat4 {
+    Mat4::from_translation(vec3(x, y, z)) * Mat4::from_rotation_y(-yaw - FRAC_PI_2)
+}
+
+/// Raw-model point a weapon is held by: back and low, where the grip is.
+pub fn grip_point(weapon: Weapon) -> Vec3 {
+    let l = layout(weapon);
+    vec3(0.0, l.min.y * 0.55, l.max.z * 0.35)
+}
+
+/// Can the camera see any of this player? Tested along three lines (centre
+/// and both shoulders) so someone half round a corner still draws.
+fn visible(state: &ClientState, eye: Vec3, x: f32, z: f32) -> bool {
+    let from = vec2(eye.x, eye.z);
+    let to = vec2(x, z);
+    let side = (to - from).perp().normalize_or_zero() * 0.3;
+    let maze = &state.map.maze;
+    clear_line(maze, from, to)
+        || clear_line(maze, from, to + side)
+        || clear_line(maze, from, to - side)
+}
+
+fn team_tint(state: &ClientState, team: Team) -> Color {
+    if !state.mode.has_teams() {
+        return WHITE;
+    }
+    match team {
+        Team::Red => Color::new(1.0, 0.84, 0.82, 1.0),
+        Team::Blue => Color::new(0.84, 0.9, 1.0, 1.0),
+        Team::None => WHITE,
+    }
+}
+
+/// The colour of a team's ring, or None outside team modes.
+fn team_ring(state: &ClientState, team: Team) -> Option<[f32; 3]> {
+    if !state.mode.has_teams() {
+        return None;
+    }
+    match team {
+        Team::Red => Some([1.0, 0.25, 0.2]),
+        Team::Blue => Some([0.25, 0.5, 1.0]),
+        Team::None => None,
+    }
+}
+
+/// Mark vertices emissive (`normal.w` = 1, see `shader`): full brightness
+/// whatever the lighting, and they cut through the fog. Pickups are what a
+/// player scans a room for, so they must never sink into the gloom.
+fn glowing(vertices: &mut [macroquad::models::Vertex]) {
+    for v in vertices {
+        v.normal.w = 1.0;
+    }
+}
+
+fn rig_size(rig: &crate::rig::HumanoidRig) -> (usize, usize) {
+    rig.parts.iter().fold((0, 0), |(v, i), p| {
+        (v + p.vertices.len(), i + p.indices.len())
+    })
+}
+
+fn append(b: &mut Batches, mdl: &Mdl, world: Mat4, tint: Color) {
+    let mesh = b.lit[mdl.tex].room(mdl.model.vertices.len(), mdl.model.indices.len());
+    mdl.model.append_to(mesh, world, tint);
+}
+
+/// A glowing, see-through copy of a model over itself: spawn protection and
+/// the mega health's aura. Same vertices as the solid copy, so it passes the
+/// depth test exactly where the solid one was drawn.
+fn shell(b: &mut Batches, mdl: &Mdl, world: Mat4, color: [f32; 4]) {
+    let mesh = b
+        .glow
+        .room(mdl.model.vertices.len(), mdl.model.indices.len());
+    let start = mesh.vertices.len();
+    mdl.model.append_to(mesh, world, WHITE);
+    let uv = Sprite::Solid.uv();
+    let c = rgba(color);
+    for v in &mut mesh.vertices[start..] {
+        v.uv = vec2(uv.u0, uv.v0);
+        v.color = c;
+    }
+}
+
+/// Tracks when each player died, so bodies can lie a moment then sink.
+#[derive(Default)]
+pub struct Bodies {
+    died: Vec<(u32, f32)>,
+}
+
+impl Bodies {
+    /// Seconds since `id` died (0 while alive).
+    fn since(&mut self, id: u32, alive: bool, now: f32) -> f32 {
+        let slot = self.died.iter().position(|(who, _)| *who == id);
+        match (alive, slot) {
+            (true, Some(i)) => {
+                self.died.swap_remove(i);
+                0.0
+            }
+            (true, None) => 0.0,
+            (false, Some(i)) => now - self.died[i].1,
+            (false, None) => {
+                self.died.push((id, now));
+                0.0
+            }
+        }
+    }
+}
+
+pub fn players(
+    b: &mut Batches,
+    view: &View,
+    state: &ClientState,
+    effects: &Effects,
+    lib: &Library,
+    bodies: &mut Bodies,
+    wire_eye: &[(Vec3, Vec3)],
+) {
+    for r in &state.remotes {
+        let alive = r.snap.alive();
+        let since = bodies.since(r.snap.id, alive, state.time);
+        if !alive && since > SINK_DELAY + SINK_TIME {
+            continue;
+        }
+        let at = vec3(r.x, 0.4, r.y);
+        let to = at - view.eye;
+        let distance = to.length();
+        if distance > view.reach || (distance > 1.0 && to.dot(view.forward) < -0.3 * distance) {
+            continue;
+        }
+        if !visible(state, view.eye, r.x, r.y) {
+            continue;
+        }
+        let sink = if alive {
+            0.0
+        } else {
+            ((since - SINK_DELAY) / SINK_TIME).clamp(0.0, 1.0).powi(2) * 0.5
+        };
+        let flash = effects
+            .flashes
+            .iter()
+            .find(|f| f.shooter == r.snap.id && f.age < FLASH_TIME)
+            .map(|f| f.weapon);
+        let protected = alive && r.snap.flags & FLAG_PROTECTED != 0;
+        if view.classic {
+            classic_eye(b, view, lib, r, sink, wire_eye);
+            continue;
+        }
+        let tint = team_tint(state, r.snap.team);
+        let skin = lib.skins.get(r.snap.skin as usize).and_then(|s| s.as_ref());
+
+        // Grounding: a soft contact shadow (fainter under a floating eye,
+        // gone as a body sinks), and in team games a ring in team colour.
+        let feet = vec3(r.x, 0.004, r.y);
+        let (shadow, strength) = if skin.is_some() {
+            (0.3, 0.45)
+        } else {
+            (0.2, 0.25)
+        };
+        let mesh = b.soft.room(4, 6);
+        flat(
+            mesh,
+            feet,
+            Vec3::Y,
+            shadow,
+            0.0,
+            Sprite::Dot.uv(),
+            rgba([0.0, 0.0, 0.0, strength * (1.0 - sink * 2.0).max(0.0)]),
+        );
+        if let (Some(c), true) = (team_ring(state, r.snap.team), alive) {
+            let mesh = b.glow.room(4, 6);
+            flat(
+                mesh,
+                feet + Vec3::Y * 0.004,
+                Vec3::Y,
+                0.3,
+                0.0,
+                Sprite::Ring.uv(),
+                rgba([c[0], c[1], c[2], 0.55]),
+            );
+        }
+        let body = heading(r.x, -sink, r.y, r.yaw);
+        let gun_frame = match skin {
+            Some(skin) => {
+                let (nv, ni) = rig_size(&skin.rig);
+                let mesh = b.lit[skin.tex].room(nv, ni);
+                skin.rig.append_posed(mesh, body, &r.anim, tint);
+                if protected {
+                    let pulse = 0.5 + 0.5 * (state.time * 9.0).sin();
+                    let glow = b.glow.room(nv, ni);
+                    let start = glow.vertices.len();
+                    skin.rig.append_posed(glow, body, &r.anim, WHITE);
+                    let uv = Sprite::Solid.uv();
+                    let c = rgba([0.35, 0.75, 1.0, 0.18 + 0.2 * pulse]);
+                    for v in &mut glow.vertices[start..] {
+                        v.uv = vec2(uv.u0, uv.v0);
+                        v.color = c;
+                    }
+                }
+                body * skin.rig.right_hand(&r.anim)
+            }
+            None => eyeball(b, lib, r, sink, tint, protected, state.time),
+        };
+        let weapon = r.snap.weapon;
+        let mdl = &lib.weapons[weapon.index() as usize];
+        let gun = gun_frame
+            * Mat4::from_scale(Vec3::splat(HELD_GUN))
+            * Mat4::from_translation(-grip_point(weapon));
+        append(b, mdl, gun, tint);
+        if let Some(weapon) = flash {
+            let muzzle = gun.transform_point3(layout(weapon).muzzle);
+            muzzle_flash(b, view, muzzle, weapon, 0.06, state.time);
+        }
+    }
+}
+
+/// The classic Maze Wars look for a player: a textured eyeball, turned to
+/// where they are looking. Returns the frame their gun floats in.
+fn eyeball(
+    b: &mut Batches,
+    lib: &Library,
+    r: &RemotePlayer,
+    sink: f32,
+    tint: Color,
+    protected: bool,
+    time: f32,
+) -> Mat4 {
+    let death = r.anim.death.clamp(0.0, 1.0);
+    let bob = (time * 2.1 + r.snap.id as f32).sin() * 0.02 * (1.0 - death);
+    // Dying, it drops to the floor and rolls over.
+    let height = EYE_HOVER + bob - (EYE_HOVER - EYE_RADIUS) * death * death - sink;
+    let facing = heading(r.x, height, r.y, r.yaw);
+    let pitch = r.pitch * (1.0 - death) - death * 1.2;
+    let orient = facing * Mat4::from_rotation_x(pitch) * Mat4::from_rotation_z(death * 1.9);
+    let world = orient * Mat4::from_scale(Vec3::splat(EYE_RADIUS));
+    append(b, &lib.eye, world, tint);
+    if protected {
+        let pulse = 0.5 + 0.5 * (time * 9.0).sin();
+        shell(b, &lib.eye, world, [0.35, 0.75, 1.0, 0.18 + 0.2 * pulse]);
+    }
+    // The gun floats at its right side, aimed with the gaze.
+    orient * Mat4::from_translation(vec3(EYE_RADIUS + 0.06, -0.08, -0.05))
+}
+
+fn classic_eye(
+    b: &mut Batches,
+    view: &View,
+    lib: &Library,
+    r: &RemotePlayer,
+    sink: f32,
+    wire: &[(Vec3, Vec3)],
+) {
+    let death = r.anim.death.clamp(0.0, 1.0);
+    let height = EYE_HOVER - (EYE_HOVER - EYE_RADIUS) * death * death - sink;
+    let world = heading(r.x, height, r.y, r.yaw)
+        * Mat4::from_rotation_x(r.pitch * (1.0 - death))
+        * Mat4::from_scale(Vec3::splat(EYE_RADIUS));
+    // A black ball just inside the wires hides the far side of the sphere
+    // and whatever is behind it: hidden lines stay hidden, as in 1974.
+    let occluder = world * Mat4::from_scale(Vec3::splat(0.97));
+    let mesh = b.lit[UNTEXTURED].room(lib.eye.model.vertices.len(), lib.eye.model.indices.len());
+    lib.eye.model.append_to(mesh, occluder, BLACK);
+    let beam = Sprite::Beam.uv();
+    let core = rgba([view.mono[0], view.mono[1], view.mono[2], 1.0]);
+    let halo = rgba([view.mono[0], view.mono[1], view.mono[2], 0.2]);
+    let mesh = b.glow.room(wire.len() * 8, wire.len() * 12);
+    for &(p, q) in wire {
+        let (p, q) = (world.transform_point3(p), world.transform_point3(q));
+        let w = line_width(2.0, (p - view.eye).length(), view.fovy, view.screen_h);
+        ribbon(mesh, p, q, view.eye, (w, w), beam, core, core);
+        ribbon(mesh, p, q, view.eye, (w * 4.0, w * 4.0), beam, halo, halo);
+    }
+}
+
+/// A star-shaped flash with a hot core, turned to the camera.
+pub fn muzzle_flash(b: &mut Batches, view: &View, at: Vec3, weapon: Weapon, size: f32, time: f32) {
+    let color = match weapon {
+        Weapon::Railgun => [0.75, 0.55, 1.0, 1.0],
+        Weapon::Rocket => [1.0, 0.6, 0.25, 1.0],
+        _ => [1.0, 0.78, 0.4, 1.0],
+    };
+    let color = view.tone(color);
+    // A different angle every frame so consecutive flashes do not repeat.
+    let angle = (time * 97.0).sin() * TAU;
+    let mesh = b.glow.room(12, 18);
+    billboard(
+        mesh,
+        at,
+        view.right,
+        view.up,
+        size,
+        angle,
+        Sprite::Flare.uv(),
+        rgba(color),
+    );
+    billboard(
+        mesh,
+        at,
+        view.right,
+        view.up,
+        size * 0.55,
+        -angle,
+        Sprite::Dot.uv(),
+        rgba(view.tone([1.0, 0.95, 0.85, 1.0])),
+    );
+    billboard(
+        mesh,
+        at,
+        view.right,
+        view.up,
+        size * 1.6,
+        0.0,
+        Sprite::Dot.uv(),
+        rgba([color[0], color[1], color[2], 0.35]),
+    );
+}
+
+pub fn pickups(b: &mut Batches, view: &View, state: &ClientState, lib: &Library) {
+    for (i, spot) in state.map.pickups.iter().enumerate() {
+        let up = state.pickups.get(i).copied().unwrap_or(true);
+        let (x, z) = spot.position();
+        let base = vec3(x, 0.0, z);
+        let distance = (base - view.eye).length();
+        if distance > view.reach {
+            continue;
+        }
+        if distance > 1.5 && (base - view.eye).dot(view.forward) < 0.0 {
+            continue;
+        }
+        if !clear_line(&state.map.maze, vec2(view.eye.x, view.eye.z), vec2(x, z)) {
+            continue;
+        }
+        let c = pickup_color(spot.kind);
+        let phase = i as f32 * 1.7;
+        let pulse = 0.5 + 0.5 * (state.time * 3.0 + phase).sin();
+        let spin = state.time * 1.6 + phase;
+        let hover = 0.3 + 0.035 * (state.time * 2.2 + phase).sin();
+
+        if view.classic {
+            if up {
+                classic_diamond(b, view, base + Vec3::Y * hover, spin);
+            }
+            continue;
+        }
+
+        // The pad: a slowly turning ring and a soft pool of colour, dimmed
+        // to a ghost while the pickup is away.
+        let strength = if up { 0.75 + 0.25 * pulse } else { 0.12 };
+        let mesh = b.glow.room(16, 24);
+        flat(
+            mesh,
+            base + Vec3::Y * 0.012,
+            Vec3::Y,
+            0.36,
+            spin * 0.3,
+            Sprite::Ring.uv(),
+            rgba([c[0], c[1], c[2], strength]),
+        );
+        flat(
+            mesh,
+            base + Vec3::Y * 0.01,
+            Vec3::Y,
+            0.34,
+            0.0,
+            Sprite::Dot.uv(),
+            rgba([c[0], c[1], c[2], strength * 0.45]),
+        );
+        if !up {
+            continue;
+        }
+        // A faint column of light rising off the pad.
+        let top = base + Vec3::Y * 0.7;
+        ribbon(
+            mesh,
+            base,
+            top,
+            view.eye,
+            (0.26, 0.1),
+            Sprite::Beam.uv(),
+            rgba([c[0], c[1], c[2], 0.12]),
+            rgba([c[0], c[1], c[2], 0.0]),
+        );
+
+        let (mdl, size) = match spot.kind {
+            PickupKind::Health => (&lib.health, 0.3),
+            PickupKind::MegaHealth => (&lib.health, 0.4),
+            PickupKind::Armor => (&lib.armor, 0.32),
+            PickupKind::Ammo => (&lib.ammo, 0.34),
+            PickupKind::Weapon(w) => (&lib.weapons[w.index() as usize], 0.5),
+        };
+        let scale = size / mdl.size.max_element().max(1e-3);
+        let world = Mat4::from_translation(base + Vec3::Y * hover)
+            * Mat4::from_rotation_y(spin)
+            * Mat4::from_scale(Vec3::splat(scale))
+            * Mat4::from_translation(-mdl.center);
+        if spot.kind == PickupKind::MegaHealth {
+            // The same heart, but its own colour: drawn untextured so the
+            // tint is the whole colour, not a filter over the red palette.
+            let blue = Color::new(0.45 + 0.2 * pulse, 0.8 + 0.2 * pulse, 1.0, 1.0);
+            let mesh = b.lit[UNTEXTURED].room(mdl.model.vertices.len(), mdl.model.indices.len());
+            let start = mesh.vertices.len();
+            mdl.model.append_to(mesh, world, blue);
+            glowing(&mut mesh.vertices[start..]);
+            shell(b, mdl, world, [0.3, 0.6, 1.0, 0.1 + 0.1 * pulse]);
+        } else {
+            let mesh = b.lit[mdl.tex].room(mdl.model.vertices.len(), mdl.model.indices.len());
+            let start = mesh.vertices.len();
+            mdl.model.append_to(mesh, world, WHITE);
+            glowing(&mut mesh.vertices[start..]);
+        }
+    }
+}
+
+/// A spinning wire octahedron: a pickup in the 1974 view.
+fn classic_diamond(b: &mut Batches, view: &View, at: Vec3, spin: f32) {
+    let r = 0.13;
+    let (s, c) = spin.sin_cos();
+    let ring = [
+        vec3(c, 0.0, s),
+        vec3(-s, 0.0, c),
+        vec3(-c, 0.0, -s),
+        vec3(s, 0.0, -c),
+    ]
+    .map(|p| at + p * r);
+    let (top, bottom) = (at + Vec3::Y * r * 1.4, at - Vec3::Y * r * 1.4);
+    let beam = Sprite::Beam.uv();
+    let core = rgba([view.mono[0], view.mono[1], view.mono[2], 1.0]);
+    let w = line_width(2.0, (at - view.eye).length(), view.fovy, view.screen_h);
+    let mesh = b.glow.room(12 * 4, 12 * 6);
+    for i in 0..4 {
+        let (p, q) = (ring[i], ring[(i + 1) % 4]);
+        ribbon(mesh, p, q, view.eye, (w, w), beam, core, core);
+        ribbon(mesh, p, top, view.eye, (w, w), beam, core, core);
+        ribbon(mesh, p, bottom, view.eye, (w, w), beam, core, core);
+    }
+}
+
+pub fn rockets(b: &mut Batches, view: &View, state: &ClientState, lib: &Library) {
+    for rocket in &state.rockets {
+        let dir = rocket.dir.normalize_or(Vec3::X);
+        let tail = rocket.pos - dir * 0.14;
+        let flicker = 0.85 + 0.15 * (state.time * 60.0 + rocket.id as f32).sin();
+        if !view.classic {
+            let mdl = &lib.projectile;
+            let world = Mat4::from_translation(rocket.pos)
+                * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, dir))
+                * Mat4::from_scale(Vec3::splat(1.1))
+                * Mat4::from_translation(-mdl.center);
+            append(b, mdl, world, WHITE);
+        }
+        // The motor: a hot white core in an orange flare, dimmed as it
+        // passes the lens so a near miss does not white out the screen.
+        let near = ((tail - view.eye).length() / 1.2).clamp(0.15, 1.0);
+        let flicker = flicker * near;
+        let mesh = b.glow.room(12, 18);
+        let hot = view.tone([1.0, 0.9, 0.7, near]);
+        let fire = view.tone([1.0, 0.5, 0.15, 0.8 * flicker]);
+        billboard(
+            mesh,
+            tail,
+            view.right,
+            view.up,
+            0.07,
+            0.0,
+            Sprite::Dot.uv(),
+            rgba(hot),
+        );
+        billboard(
+            mesh,
+            tail,
+            view.right,
+            view.up,
+            0.22 * flicker,
+            state.time * 13.0,
+            Sprite::Flare.uv(),
+            rgba(fire),
+        );
+        billboard(
+            mesh,
+            tail,
+            view.right,
+            view.up,
+            0.4,
+            0.0,
+            Sprite::Dot.uv(),
+            rgba([fire[0], fire[1], fire[2], 0.25]),
+        );
+    }
+}

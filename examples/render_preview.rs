@@ -1,0 +1,837 @@
+//! A stand-alone look at the renderer and effects, with no server.
+//!
+//! Builds a `ClientState` by hand - a generated level, the local player in a
+//! corridor, a crowd of fake opponents wandering the maze and shooting,
+//! rockets, deaths and respawns - and feeds it to `Renderer` and `Effects`
+//! exactly as the client does.
+//!
+//! ```text
+//! cargo run --release --example render_preview -- [options]
+//!   --level N          generated level 1..3 (default 1)
+//!   --theme NAME       classic | facility | dungeon | neon (default: the level's)
+//!   --classic          the 1974 wireframe view
+//!   --players N        opponents (default 6)
+//!   --skin N           give every opponent this skin (0 = eyeball)
+//!   --weapon NAME      your weapon: pistol smg shotgun railgun rocket
+//!   --view NAME        corridor (default) | fight (everyone right in front)
+//!                      | wall (pepper the wall ahead with every weapon)
+//!   --quiet            no scripted explosions, rockets or deaths
+//!   --pos X Y          stand here instead (maze coordinates)
+//!   --yaw DEG          and face this way (0 = +x, 90 = +y)
+//!   --list             print where the pickups are
+//!   --teams            team deathmatch tints
+//!   --fov DEG          vertical field of view
+//!   --still            do not cycle weapons or auto-fire
+//!   --spin             turn the camera slowly (for benchmarks)
+//!   --bench SECS       log min/avg fps over SECS and exit
+//!   --shot FILE --at T save a screenshot at T seconds and exit
+//! ```
+//! Controls: WASD move, arrows turn, hold the right mouse button to look,
+//! space to fire, 1-5 weapons, R reload, C toggles the classic view.
+
+use std::f32::consts::{PI, TAU};
+
+use macroquad::prelude::*;
+
+use mfps::client::effects::Effects;
+use mfps::client::render::Renderer;
+use mfps::client::settings::Settings;
+use mfps::client::state::{ClientState, FxEvent, LocalPlayer, RemotePlayer, RocketView};
+use mfps::game::trace::{clear_line, wall_distance};
+use mfps::game::weapons::{aim_dir, ALL_WEAPONS};
+use mfps::game::{GameMode, Map, Prop, Team, Theme, Weapon, EYE_HEIGHT, PLAYER_RADIUS};
+use mfps::protocol::{PlayerSnap, Shot, FLAG_ALIVE, FLAG_PROTECTED};
+use mfps::rig::AnimState;
+
+struct Args {
+    level: u32,
+    theme: Option<Theme>,
+    classic: bool,
+    players: usize,
+    skin: Option<u8>,
+    weapon: Weapon,
+    fight: bool,
+    wall: bool,
+    quiet: bool,
+    pos: Option<(f32, f32)>,
+    yaw: Option<f32>,
+    list: bool,
+    teams: bool,
+    fov: f32,
+    still: bool,
+    spin: bool,
+    bench: Option<f32>,
+    shot: Option<String>,
+    at: f32,
+}
+
+fn parse_args() -> Args {
+    let mut args = Args {
+        level: 1,
+        theme: None,
+        classic: false,
+        players: 6,
+        skin: None,
+        weapon: Weapon::Shotgun,
+        fight: false,
+        wall: false,
+        quiet: false,
+        pos: None,
+        yaw: None,
+        list: false,
+        teams: false,
+        fov: 70.0,
+        still: false,
+        spin: false,
+        bench: None,
+        shot: None,
+        at: 3.0,
+    };
+    let list: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    let value = |i: &mut usize| {
+        *i += 1;
+        list.get(*i).cloned().unwrap_or_default()
+    };
+    while i < list.len() {
+        match list[i].as_str() {
+            "--level" => args.level = value(&mut i).parse().unwrap_or(1).clamp(1, 3),
+            "--theme" => args.theme = Theme::from_code(&value(&mut i)),
+            "--classic" => args.classic = true,
+            "--players" => args.players = value(&mut i).parse().unwrap_or(6).min(31),
+            "--skin" => args.skin = value(&mut i).parse().ok(),
+            "--weapon" => {
+                args.weapon = Weapon::from_code(&value(&mut i)).unwrap_or(Weapon::Shotgun)
+            }
+            "--view" => {
+                let view = value(&mut i);
+                args.fight = view == "fight";
+                args.wall = view == "wall";
+            }
+            "--quiet" => args.quiet = true,
+            "--pos" => {
+                let x = value(&mut i).parse().unwrap_or(1.5);
+                let y = value(&mut i).parse().unwrap_or(1.5);
+                args.pos = Some((x, y));
+            }
+            "--yaw" => args.yaw = value(&mut i).parse::<f32>().ok().map(f32::to_radians),
+            "--list" => args.list = true,
+            "--teams" => args.teams = true,
+            "--fov" => args.fov = value(&mut i).parse().unwrap_or(70.0),
+            "--still" => args.still = true,
+            "--spin" => args.spin = true,
+            "--bench" => args.bench = value(&mut i).parse().ok(),
+            "--shot" => args.shot = Some(value(&mut i)),
+            "--at" => args.at = value(&mut i).parse().unwrap_or(3.0),
+            other => eprintln!("render_preview: ignoring unknown argument {other}"),
+        }
+        i += 1;
+    }
+    args
+}
+
+fn main() {
+    let args = parse_args();
+    let conf = Conf {
+        window_title: "render_preview".to_string(),
+        window_width: 1024,
+        window_height: 768,
+        window_resizable: false,
+        platform: macroquad::miniquad::conf::Platform {
+            swap_interval: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    macroquad::Window::from_config(conf, run(args));
+}
+
+/// Tiny deterministic random numbers for the fake players.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+    fn below(&mut self, n: usize) -> usize {
+        ((self.next() * n as f32) as usize).min(n.saturating_sub(1))
+    }
+}
+
+/// A fake opponent: wanders cell to cell, stops to shoot, dies, respawns.
+struct Bot {
+    cell: (i32, i32),
+    target: (i32, i32),
+    previous: (i32, i32),
+    pause: f32,
+    dead_for: f32,
+    protect: f32,
+}
+
+const NEIGHBOURS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+fn open(map: &Map, cell: (i32, i32)) -> bool {
+    !map.maze.is_wall(cell.0, cell.1)
+}
+
+/// The open cell and direction with the longest straight view: where the
+/// camera starts.
+fn best_corridor(map: &Map) -> ((i32, i32), (i32, i32), i32) {
+    let mut best = ((1, 1), (1, 0), 0);
+    for (x, y) in map.maze.open_cells() {
+        for dir in NEIGHBOURS {
+            let mut run = 0;
+            let mut at = (x as i32 + dir.0, y as i32 + dir.1);
+            while open(map, at) {
+                run += 1;
+                at = (at.0 + dir.0, at.1 + dir.1);
+            }
+            if run > best.2 {
+                best = ((x as i32, y as i32), dir, run);
+            }
+        }
+    }
+    best
+}
+
+/// Dress a generated level with its theme's props: dead ends get the big
+/// pieces, some corridor sides the small ones.
+fn add_props(map: &mut Map, rng: &mut Rng) {
+    let kinds: &[&str] = match map.theme {
+        Theme::Facility | Theme::Classic => {
+            &["barrel", "tank", "crate", "terminal", "generator", "pipe"]
+        }
+        Theme::Dungeon => &["brazier", "barrel", "crate", "pillar", "rubble", "lantern"],
+        Theme::Neon => &["pylon", "cube", "antenna", "beacon", "pillar"],
+    };
+    let pickups: Vec<(u32, u32)> = map.pickups.iter().map(|p| p.cell).collect();
+    let mut n = 0;
+    for (x, y) in map.maze.open_cells() {
+        if pickups.contains(&(x as u32, y as u32)) {
+            continue;
+        }
+        let (cx, cy) = (x as i32, y as i32);
+        let walls: Vec<(i32, i32)> = NEIGHBOURS
+            .iter()
+            .copied()
+            .filter(|d| !open(map, (cx + d.0, cy + d.1)))
+            .collect();
+        let dead_end = walls.len() == 3;
+        if !(dead_end || rng.next() < 0.12) {
+            continue;
+        }
+        let Some(&(dx, dy)) = walls.first() else {
+            continue;
+        };
+        // Tucked against a wall, facing into the room.
+        let push = if dead_end { 0.18 } else { 0.3 };
+        let kind = kinds[n % kinds.len()];
+        n += 1;
+        map.props.push(Prop {
+            kind: kind.to_string(),
+            x: cx as f32 + 0.5 + dx as f32 * push,
+            y: cy as f32 + 0.5 + dy as f32 * push,
+            yaw: (-dy as f32).atan2(-dx as f32),
+        });
+    }
+}
+
+fn snap(id: u32, skin: u8, weapon: Weapon, team: Team) -> PlayerSnap {
+    PlayerSnap {
+        id,
+        name: format!("bot{id}"),
+        x: 0.0,
+        y: 0.0,
+        yaw: 0.0,
+        pitch: 0.0,
+        health: 100,
+        armor: 0,
+        frags: 0,
+        deaths: 0,
+        weapon,
+        mag: 10,
+        reserve: 10,
+        owned: 0x1f,
+        skin,
+        team,
+        flags: FLAG_ALIVE,
+        ping: 30,
+    }
+}
+
+async fn run(args: Args) {
+    // A mesh over macroquad's default draw-call size would be truncated; the
+    // client reserves this much at start-up too.
+    gl_set_drawcall_buffer_capacity(65536, 98304);
+
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut map = Map::generated(args.level);
+    if let Some(theme) = args.theme {
+        map.theme = theme;
+    }
+    add_props(&mut map, &mut rng);
+
+    let mut settings = Settings {
+        classic_render: args.classic,
+        fov: args.fov,
+        ..Settings::default()
+    };
+
+    let mode = if args.teams {
+        GameMode::TeamDeathmatch
+    } else {
+        GameMode::Deathmatch
+    };
+    let mut state = ClientState::new(1, mode, map.clone());
+    let (mut start, dir, run) = best_corridor(&map);
+    if args.wall {
+        // Stand two cells short of the corridor's end, facing its wall.
+        let back = (run - 2).max(0);
+        start = (start.0 + dir.0 * back, start.1 + dir.1 * back);
+    }
+    state.me = LocalPlayer::new(start.0 as f32 + 0.5, start.1 as f32 + 0.5);
+    state.me.alive = true;
+    state.me.weapon = args.weapon;
+    state.me.yaw = (dir.1 as f32).atan2(dir.0 as f32);
+    if let Some((x, y)) = args.pos {
+        state.me.x = x;
+        state.me.y = y;
+    }
+    if let Some(yaw) = args.yaw {
+        state.me.yaw = yaw;
+    }
+    if args.list {
+        for p in &map.pickups {
+            println!("pickup {} at {} {}", p.kind.code(), p.cell.0, p.cell.1);
+        }
+        println!("start {} {} facing {:?}", start.0, start.1, dir);
+        for y in 0..map.maze.height as i32 {
+            let row: String = (0..map.maze.width as i32)
+                .map(|x| if map.maze.is_wall(x, y) { '#' } else { '.' })
+                .collect();
+            println!("{y:>3} {row}");
+        }
+    }
+
+    // Opponents: in front of the camera for a fight, else spread nearby.
+    let open_cells: Vec<(i32, i32)> = map
+        .maze
+        .open_cells()
+        .into_iter()
+        .map(|(x, y)| (x as i32, y as i32))
+        .collect();
+    let near: Vec<(i32, i32)> = open_cells
+        .iter()
+        .copied()
+        .filter(|&(x, y)| {
+            let d = ((x - start.0).abs() + (y - start.1).abs()) as f32;
+            d > 1.0 && d < 9.0
+        })
+        .collect();
+    let mut bots = Vec::new();
+    for i in 0..args.players {
+        let cell = if args.fight {
+            // Staggered down the corridor, two abreast.
+            let step = (1 + i as i32 / 2).min(run.max(1));
+            (start.0 + dir.0 * step, start.1 + dir.1 * step)
+        } else if !near.is_empty() {
+            near[rng.below(near.len())]
+        } else {
+            open_cells[rng.below(open_cells.len())]
+        };
+        let skin = args.skin.unwrap_or((i % 19) as u8);
+        let weapon = ALL_WEAPONS[i % ALL_WEAPONS.len()];
+        let team = if args.teams {
+            if i % 2 == 0 {
+                Team::Red
+            } else {
+                Team::Blue
+            }
+        } else {
+            Team::None
+        };
+        let mut remote = RemotePlayer {
+            snap: snap(10 + i as u32, skin, weapon, team),
+            x: cell.0 as f32 + 0.5 + side_offset(args.fight, i, dir).0 + (rng.next() - 0.5) * 0.1,
+            y: cell.1 as f32 + 0.5 + side_offset(args.fight, i, dir).1 + (rng.next() - 0.5) * 0.1,
+            yaw: rng.next() * TAU,
+            pitch: 0.0,
+            anim: AnimState::default(),
+        };
+        remote.snap.x = remote.x;
+        remote.snap.y = remote.y;
+        state.remotes.push(remote);
+        bots.push(Bot {
+            cell,
+            target: cell,
+            previous: cell,
+            pause: if args.fight { 1e9 } else { rng.next() * 2.0 },
+            dead_for: 0.0,
+            protect: 0.0,
+        });
+    }
+    state.scoreboard = state.remotes.iter().map(|r| r.snap.clone()).collect();
+
+    let mut renderer = Renderer::load(&state.map, &settings).await;
+    let mut effects = Effects::new();
+    let mut events: Vec<FxEvent> = Vec::new();
+
+    let mut next_shot = 0.3;
+    let mut next_rocket = 1.0;
+    let mut next_blast = 2.0;
+    let mut next_mine = 0.8;
+    let mut next_death = 3.0;
+    let mut next_switch = 6.0;
+    let mut rocket_id = 0;
+    let mut seed = 1u64;
+
+    let mut frame_times: Vec<f32> = Vec::new();
+    let bench_start = 1.5;
+    let mut shown_fps = 0.0;
+
+    loop {
+        let dt = get_frame_time().min(0.1);
+        state.time += dt;
+        let t = state.time;
+        events.clear();
+
+        // ---- the local player
+        let me = &mut state.me;
+        let turn = 2.2 * dt;
+        if is_key_down(KeyCode::Left) {
+            me.yaw -= turn;
+        }
+        if is_key_down(KeyCode::Right) {
+            me.yaw += turn;
+        }
+        if is_key_down(KeyCode::Up) {
+            me.pitch = (me.pitch + turn * 0.6).min(1.2);
+        }
+        if is_key_down(KeyCode::Down) {
+            me.pitch = (me.pitch - turn * 0.6).max(-1.2);
+        }
+        if is_mouse_button_down(MouseButton::Right) {
+            let d = mouse_delta_position();
+            me.yaw -= d.x * 1.6;
+            me.pitch = (me.pitch + d.y * 1.2).clamp(-1.2, 1.2);
+        } else {
+            let _ = mouse_delta_position();
+        }
+        if args.spin {
+            me.yaw += dt * 0.5;
+        }
+        let forward = vec2(me.yaw.cos(), me.yaw.sin());
+        let side = vec2(-forward.y, forward.x);
+        let mut wish = Vec2::ZERO;
+        if is_key_down(KeyCode::W) {
+            wish += forward;
+        }
+        if is_key_down(KeyCode::S) {
+            wish -= forward;
+        }
+        if is_key_down(KeyCode::D) {
+            wish += side;
+        }
+        if is_key_down(KeyCode::A) {
+            wish -= side;
+        }
+        let moving = wish.length() > 0.0;
+        if moving {
+            let step = wish.normalize() * 3.2 * dt;
+            let blocked = |x: f32, y: f32| {
+                let r = PLAYER_RADIUS;
+                [(-r, -r), (r, -r), (-r, r), (r, r)].iter().any(|(ox, oy)| {
+                    state
+                        .map
+                        .maze
+                        .is_wall((x + ox).floor() as i32, (y + oy).floor() as i32)
+                })
+            };
+            if !blocked(me.x + step.x, me.y) {
+                me.x += step.x;
+            }
+            if !blocked(me.x, me.y + step.y) {
+                me.y += step.y;
+            }
+            me.walk_phase += step.length() * 5.5;
+        }
+        let target_speed = if moving { 1.0 } else { 0.0 };
+        me.speed += (target_speed - me.speed) * (1.0 - (-dt * 8.0).exp());
+        me.recoil = (me.recoil - dt * 4.0).max(0.0);
+        me.since_fire += dt;
+        if let Some(p) = me.reload {
+            let p = p + dt / me.weapon.spec().reload_time;
+            me.reload = (p < 1.0).then_some(p);
+        }
+        if let Some(p) = me.raise {
+            let p = p + dt / 0.45;
+            me.raise = (p < 1.0).then_some(p);
+        }
+        let mut switch_to = None;
+        for (key, weapon) in [
+            KeyCode::Key1,
+            KeyCode::Key2,
+            KeyCode::Key3,
+            KeyCode::Key4,
+            KeyCode::Key5,
+        ]
+        .into_iter()
+        .zip(ALL_WEAPONS)
+        {
+            if is_key_pressed(key) {
+                switch_to = Some(weapon);
+            }
+        }
+        if !args.still && !args.wall && t > next_switch {
+            next_switch += 6.0;
+            switch_to = Some(ALL_WEAPONS[(me.weapon.index() as usize + 1) % 5]);
+        }
+        if let Some(weapon) = switch_to {
+            me.weapon = weapon;
+            me.raise = Some(0.0);
+            me.reload = None;
+        }
+        if is_key_pressed(KeyCode::R) && me.reload.is_none() {
+            me.reload = Some(0.0);
+        }
+        if is_key_pressed(KeyCode::C) {
+            settings.classic_render = !settings.classic_render;
+        }
+        if args.wall && t > next_mine {
+            // Spray the wall ahead: every weapon in turn, scattered aim.
+            next_mine = t + 0.1;
+            seed += 1;
+            let weapon = [
+                Weapon::Pistol,
+                Weapon::Smg,
+                Weapon::Shotgun,
+                Weapon::Smg,
+                Weapon::Railgun,
+            ][seed as usize % 5];
+            me.weapon = weapon;
+            me.since_fire = 0.0;
+            me.recoil = 1.0;
+            let jitter = |r: &mut Rng, k: f32| (r.next() - 0.5) * k;
+            let shot = Shot {
+                shooter: state.my_id,
+                weapon,
+                seed,
+                origin: (me.x, EYE_HEIGHT, me.y),
+                yaw: me.yaw + jitter(&mut rng, 0.55),
+                pitch: me.pitch + jitter(&mut rng, 0.5),
+            };
+            events.push(FxEvent::Shot { shot, mine: true });
+            if seed.is_multiple_of(13) {
+                let ahead = wall_distance(&state.map.maze, me.eye(), aim_dir(me.yaw, 0.0), 12.0);
+                let at = me.eye() + aim_dir(me.yaw + jitter(&mut rng, 0.4), 0.0) * (ahead - 0.2);
+                events.push(FxEvent::Explosion {
+                    pos: vec3(at.x, 0.2 + rng.next() * 0.5, at.z),
+                });
+            }
+        }
+        let trigger = is_key_down(KeyCode::Space) || (!args.still && !args.wall && t > next_mine);
+        if trigger
+            && me.since_fire > me.weapon.spec().interval
+            && me.reload.is_none()
+            && me.raise.is_none()
+        {
+            next_mine = t + 1.1;
+            me.since_fire = 0.0;
+            me.recoil = 1.0;
+            seed += 1;
+            let shot = Shot {
+                shooter: state.my_id,
+                weapon: me.weapon,
+                seed,
+                origin: (me.x, EYE_HEIGHT, me.y),
+                yaw: me.yaw,
+                pitch: me.pitch,
+            };
+            if me.weapon == Weapon::Rocket {
+                rocket_id += 1;
+                state.rockets.push(RocketView {
+                    id: rocket_id,
+                    pos: vec3(me.x, EYE_HEIGHT - 0.1, me.y) + aim_dir(me.yaw, me.pitch) * 0.3,
+                    dir: aim_dir(me.yaw, me.pitch),
+                    owner: state.my_id,
+                });
+            }
+            events.push(FxEvent::Shot { shot, mine: true });
+            if !args.still && seed.is_multiple_of(5) {
+                me.reload = Some(0.0);
+            }
+        }
+        let eye = state.me.eye();
+
+        // ---- opponents
+        let alive_ids: Vec<usize> = (0..bots.len())
+            .filter(|&i| bots[i].dead_for <= 0.0)
+            .collect();
+        if !alive_ids.is_empty() && t > next_death && !args.quiet {
+            next_death += 4.0;
+            let i = alive_ids[rng.below(alive_ids.len())];
+            bots[i].dead_for = 0.001;
+            let r = &mut state.remotes[i];
+            r.snap.flags &= !FLAG_ALIVE;
+            events.push(FxEvent::Kill {
+                killer: 1,
+                victim: r.snap.id,
+                weapon: Weapon::Pistol,
+                headshot: false,
+            });
+        }
+        for (i, bot) in bots.iter_mut().enumerate() {
+            let r = &mut state.remotes[i];
+            if bot.dead_for > 0.0 {
+                bot.dead_for += dt;
+                r.anim.death = (bot.dead_for / 0.7).min(1.0);
+                r.anim.speed = 0.0;
+                if bot.dead_for > 3.6 {
+                    let cell = if near.is_empty() || args.fight {
+                        bot.cell
+                    } else {
+                        near[rng.below(near.len())]
+                    };
+                    bot.cell = cell;
+                    bot.target = cell;
+                    bot.dead_for = 0.0;
+                    bot.protect = 1.5;
+                    if !args.fight {
+                        r.x = cell.0 as f32 + 0.5;
+                        r.y = cell.1 as f32 + 0.5;
+                    }
+                    r.anim.death = 0.0;
+                    r.snap.flags |= FLAG_ALIVE | FLAG_PROTECTED;
+                    events.push(FxEvent::Spawn {
+                        player: r.snap.id,
+                        x: r.x,
+                        y: r.y,
+                    });
+                }
+                continue;
+            }
+            bot.protect -= dt;
+            if bot.protect <= 0.0 {
+                r.snap.flags &= !FLAG_PROTECTED;
+            }
+            let sees_me = clear_line(&state.map.maze, vec2(r.x, r.y), vec2(eye.x, eye.z));
+            let mut speed = 0.0;
+            if bot.pause > 0.0 {
+                bot.pause -= dt;
+                if sees_me {
+                    let want = (eye.z - r.y).atan2(eye.x - r.x);
+                    r.yaw += angle_to(want, r.yaw) * (1.0 - (-dt * 6.0).exp());
+                    let flat = vec2(eye.x - r.x, eye.z - r.y).length();
+                    r.pitch = (eye.y - EYE_HEIGHT).atan2(flat);
+                }
+            } else {
+                let goal = vec2(bot.target.0 as f32 + 0.5, bot.target.1 as f32 + 0.5);
+                let to = goal - vec2(r.x, r.y);
+                if to.length() < 0.05 {
+                    bot.previous = bot.cell;
+                    bot.cell = bot.target;
+                    let options: Vec<(i32, i32)> = NEIGHBOURS
+                        .iter()
+                        .map(|d| (bot.cell.0 + d.0, bot.cell.1 + d.1))
+                        .filter(|&c| open(&state.map, c) && c != bot.previous)
+                        .collect();
+                    bot.target = if options.is_empty() {
+                        bot.previous
+                    } else {
+                        options[rng.below(options.len())]
+                    };
+                    if rng.next() < 0.2 {
+                        bot.pause = 0.8 + rng.next() * 1.5;
+                    }
+                } else {
+                    let step = to.normalize() * (1.8 * dt).min(to.length());
+                    r.x += step.x;
+                    r.y += step.y;
+                    speed = 1.0;
+                    let want = to.y.atan2(to.x);
+                    r.yaw += angle_to(want, r.yaw) * (1.0 - (-dt * 8.0).exp());
+                    r.pitch *= 0.9;
+                }
+            }
+            r.anim.speed += (speed * 0.7 - r.anim.speed) * (1.0 - (-dt * 6.0).exp());
+            r.anim.walk_phase += 1.8 * dt * speed * 5.5;
+            r.anim.aim_pitch = r.pitch;
+            r.anim.recoil = (r.anim.recoil - dt * 5.0).max(0.0);
+            r.anim.time = t;
+            r.snap.x = r.x;
+            r.snap.y = r.y;
+            r.snap.yaw = r.yaw;
+        }
+
+        // Someone shoots every ~0.3 s: whoever can see the camera, preferably.
+        if t > next_shot && !alive_ids.is_empty() {
+            next_shot = t + 0.3;
+            let i = alive_ids[rng.below(alive_ids.len())];
+            let r = &mut state.remotes[i];
+            let weapon = if r.snap.weapon == Weapon::Rocket {
+                Weapon::Smg
+            } else {
+                r.snap.weapon
+            };
+            r.anim.recoil = 1.0;
+            seed += 1;
+            events.push(FxEvent::Shot {
+                shot: Shot {
+                    shooter: r.snap.id,
+                    weapon,
+                    seed,
+                    origin: (r.x, EYE_HEIGHT, r.y),
+                    yaw: r.yaw + (rng.next() - 0.5) * 0.2,
+                    pitch: r.pitch,
+                },
+                mine: false,
+            });
+        }
+        // A rocket every couple of seconds from someone in view.
+        if t > next_rocket && !alive_ids.is_empty() && !args.quiet {
+            next_rocket = t + 2.3;
+            let i = alive_ids[rng.below(alive_ids.len())];
+            let r = &mut state.remotes[i];
+            r.anim.recoil = 1.0;
+            let dir = aim_dir(r.yaw, r.pitch * 0.5 - 0.05);
+            rocket_id += 1;
+            state.rockets.push(RocketView {
+                id: rocket_id,
+                pos: vec3(r.x, EYE_HEIGHT - 0.1, r.y) + dir * 0.3,
+                dir,
+                owner: r.snap.id,
+            });
+            seed += 1;
+            events.push(FxEvent::Shot {
+                shot: Shot {
+                    shooter: r.snap.id,
+                    weapon: Weapon::Rocket,
+                    seed,
+                    origin: (r.x, EYE_HEIGHT, r.y),
+                    yaw: r.yaw,
+                    pitch: r.pitch,
+                },
+                mine: false,
+            });
+        }
+        // Rockets fly until they meet a wall.
+        let maze = &state.map.maze;
+        state.rockets.retain_mut(|rocket| {
+            let step = 11.0 * dt;
+            let hit = wall_distance(maze, rocket.pos, rocket.dir, step + 0.05);
+            if hit < step + 0.05 {
+                events.push(FxEvent::Explosion {
+                    pos: rocket.pos + rocket.dir * (hit - 0.1).max(0.0),
+                });
+                false
+            } else {
+                rocket.pos += rocket.dir * step;
+                true
+            }
+        });
+        // And a guaranteed blast in view every 2 s, for the screenshots.
+        if t > next_blast && !args.quiet && !args.wall {
+            next_blast += 2.0;
+            let ahead = wall_distance(maze, eye, aim_dir(state.me.yaw, 0.0), 12.0);
+            let at = eye
+                + aim_dir(state.me.yaw, 0.0) * (ahead - 0.3).clamp(0.5, 4.0).max(ahead.min(2.0));
+            events.push(FxEvent::Explosion {
+                pos: vec3(at.x, 0.25, at.z),
+            });
+        }
+        // Pickups come and go.
+        let n = state.pickups.len();
+        if n > 0 && rng.next() < dt * 0.5 {
+            let spot = rng.below(n);
+            state.pickups[spot] = !state.pickups[spot];
+        }
+
+        for event in &events {
+            effects.handle(event, &state);
+        }
+        effects.update(dt, &state);
+        renderer.draw(&state, &effects, &settings);
+
+        // ---- overlay and measurement
+        let fps = 1.0 / get_frame_time().max(1e-5);
+        shown_fps += (fps - shown_fps) * 0.05;
+        draw_text(format!("{shown_fps:.0} fps"), 12.0, 24.0, 24.0, WHITE);
+        draw_text(
+            format!(
+                "{} players  {} particles  {} verts",
+                state.remotes.len(),
+                effects.particle_count(),
+                renderer.vertex_count()
+            ),
+            12.0,
+            44.0,
+            18.0,
+            Color::new(1.0, 1.0, 1.0, 0.7),
+        );
+
+        if let Some(secs) = args.bench {
+            if t > bench_start {
+                frame_times.push(get_frame_time());
+            }
+            if t > bench_start + secs {
+                report(&frame_times, &args, &state);
+                return;
+            }
+        }
+        if let Some(path) = &args.shot {
+            if t >= args.at {
+                get_screen_data().export_png(path);
+                println!("saved {path}");
+                return;
+            }
+        }
+        next_frame().await;
+    }
+}
+
+/// In the fight view, alternate players to either side of the corridor.
+fn side_offset(fight: bool, i: usize, dir: (i32, i32)) -> (f32, f32) {
+    if !fight {
+        return (0.0, 0.0);
+    }
+    let side = if i.is_multiple_of(2) { 0.24 } else { -0.24 };
+    (-dir.1 as f32 * side, dir.0 as f32 * side)
+}
+
+fn angle_to(want: f32, from: f32) -> f32 {
+    let mut d = (want - from) % TAU;
+    if d > PI {
+        d -= TAU;
+    } else if d < -PI {
+        d += TAU;
+    }
+    d
+}
+
+fn report(frame_times: &[f32], args: &Args, state: &ClientState) {
+    if frame_times.is_empty() {
+        return;
+    }
+    let total: f32 = frame_times.iter().sum();
+    let avg = frame_times.len() as f32 / total;
+    let worst = frame_times.iter().copied().fold(0.0, f32::max);
+    let mut sorted = frame_times.to_vec();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let one_percent = &sorted[..(sorted.len() / 100).max(1)];
+    let low = one_percent.len() as f32 / one_percent.iter().sum::<f32>();
+    println!(
+        "bench: level {} theme {} classic {} players {} over {:.1}s: avg {:.0} fps, 1% low {:.0} fps, min {:.0} fps ({} frames)",
+        args.level,
+        state.map.theme.code(),
+        args.classic,
+        state.remotes.len(),
+        total,
+        avg,
+        low,
+        1.0 / worst,
+        frame_times.len()
+    );
+}

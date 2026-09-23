@@ -19,7 +19,8 @@ use macroquad::prelude::*;
 use crate::maze::Maze;
 
 /// Walls are exactly one cell tall, so the world is a cube grid.
-pub const WALL_HEIGHT: f32 = 1.0;
+/// The game's wall height: one source of truth for geometry and rules.
+pub const WALL_HEIGHT: f32 = crate::game::WALL_HEIGHT;
 /// The camera sits halfway up the wall; so does the centre of an eyeball.
 pub const EYE_HEIGHT: f32 = 0.5;
 
@@ -72,6 +73,12 @@ impl Model {
         mesh.vertices.reserve(self.vertices.len());
         for vertex in &self.vertices {
             let position = transform.transform_point3(vertex.position);
+            // Normals turn with the model, or a lighting shader would light a
+            // rotated instance as if it still faced its file's way. `w` is
+            // free user data (the renderer's emissive flag) and passes through.
+            let normal = transform
+                .transform_vector3(vertex.normal.truncate())
+                .extend(vertex.normal.w);
             let [r, g, b, a] = vertex.color;
             mesh.vertices.push(Vertex {
                 position,
@@ -82,7 +89,7 @@ impl Model {
                     scale_channel(b, tint.b),
                     scale_channel(a, tint.a),
                 ],
-                normal: vertex.normal,
+                normal,
             });
         }
         mesh.indices.reserve(self.indices.len());
@@ -92,6 +99,17 @@ impl Model {
 
     pub fn vertex_count(&self) -> usize {
         self.vertices.len()
+    }
+
+    /// Axis-aligned bounds of the vertices, `(ZERO, ZERO)` when empty.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        if self.vertices.is_empty() {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        self.vertices.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), v| (lo.min(v.position), hi.max(v.position)),
+        )
     }
 
     pub fn triangle_count(&self) -> usize {
@@ -153,10 +171,17 @@ fn mesh_with_capacity(faces: usize) -> Mesh {
 /// [`Model::push_quad`]; the maze meshes have no transform to bake so they
 /// skip the `Model` round trip entirely.
 fn push_mesh_quad(mesh: &mut Mesh, corners: [Vec3; 4], colors: [Color; 4]) {
+    // The face normal rides along for lighting shaders; the default
+    // pipeline ignores it.
+    let normal = (corners[1] - corners[0])
+        .cross(corners[2] - corners[0])
+        .normalize_or_zero()
+        .extend(0.0);
     let base = mesh.vertices.len() as u16;
     for ((corner, color), (u, v)) in corners.iter().zip(colors).zip(QUAD_UV) {
-        mesh.vertices
-            .push(Vertex::new(corner.x, corner.y, corner.z, u, v, color));
+        let mut vertex = Vertex::new(corner.x, corner.y, corner.z, u, v, color);
+        vertex.normal = normal;
+        mesh.vertices.push(vertex);
     }
     mesh.indices
         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -290,9 +315,8 @@ pub fn ceiling_mesh(maze: &Maze) -> Mesh {
 /// Open cells as world-space corners, in row order.
 fn open_cells(maze: &Maze) -> impl Iterator<Item = (f32, f32)> + '_ {
     (0..maze.height as i32).flat_map(move |cy| {
-        (0..maze.width as i32).filter_map(move |cx| {
-            (!maze.is_wall(cx, cy)).then_some((cx as f32, cy as f32))
-        })
+        (0..maze.width as i32)
+            .filter_map(move |cx| (!maze.is_wall(cx, cy)).then_some((cx as f32, cy as f32)))
     })
 }
 
@@ -318,9 +342,9 @@ pub fn sphere_model(rings: usize, slices: usize) -> Model {
             let azimuth = u * std::f32::consts::TAU;
             // sin/cos this way round puts u=0.5 on -Z and u=0.25 on +X.
             let position = vec3(azimuth.sin() * radius, y, azimuth.cos() * radius);
-            model.vertices.push(Vertex::new(
-                position.x, position.y, position.z, u, v, WHITE,
-            ));
+            model
+                .vertices
+                .push(Vertex::new(position.x, position.y, position.z, u, v, WHITE));
         }
     }
 
@@ -424,7 +448,14 @@ fn push_box(model: &mut Model, center: Vec3, size: Vec3, color: Color, ambient: 
 
 /// Append a prism running along Z, centred on `center`. A real cylinder costs
 /// far more triangles than a barrel this small can show.
-fn push_prism(model: &mut Model, center: Vec3, radius: f32, length: f32, sides: usize, color: Color) {
+fn push_prism(
+    model: &mut Model,
+    center: Vec3,
+    radius: f32,
+    length: f32,
+    sides: usize,
+    color: Color,
+) {
     let sides = sides.max(3);
     let (front, back) = (center.z - length * 0.5, center.z + length * 0.5);
     let ring: Vec<Vec3> = (0..sides)
@@ -474,9 +505,7 @@ fn push_cap(model: &mut Model, ring: &[Vec3], z: f32, positive: bool, color: Col
         } else {
             (step + 1, step)
         };
-        model
-            .indices
-            .extend_from_slice(&[base, base + b, base + c]);
+        model.indices.extend_from_slice(&[base, base + b, base + c]);
     }
 }
 
@@ -512,7 +541,10 @@ pub fn impact_model() -> Model {
             1 => (Vec3::Y, Vec3::Z),
             _ => (Vec3::Z, Vec3::X),
         };
-        model.push_quad([-e1 - e2, -e1 + e2, e1 + e2, e1 - e2].map(|v| v * 0.5), [hot; 4]);
+        model.push_quad(
+            [-e1 - e2, -e1 + e2, e1 + e2, e1 - e2].map(|v| v * 0.5),
+            [hot; 4],
+        );
     }
     model
 }
@@ -796,7 +828,10 @@ mod tests {
             let b = sphere.vertices[triangle[1] as usize].position;
             let c = sphere.vertices[triangle[2] as usize].position;
             let normal = (b - a).cross(c - a);
-            assert!(normal.dot((a + b + c) / 3.0) > 0.0, "inward-facing triangle");
+            assert!(
+                normal.dot((a + b + c) / 3.0) > 0.0,
+                "inward-facing triangle"
+            );
         }
     }
 

@@ -1,0 +1,83 @@
+#########################
+#.......##########.....##
+#......................##
+#.......####.#####.....##
+#..#.#..####...........##
+#............#####.....##
+#.......####.#########..#
+#.####.#####.##########.#
+#.####.#####.##########.#
+#.####.##.......#######.#
+#.#....##.......##....#.#
+#......##..###..##......#
+#.#........###........#.#
+#......##..###..##......#
+#.#....##.......##....#.#
+#.#######.......##.####.#
+#.##########.#####.####.#
+#.##########.#####.####.#
+#..#########.####.......#
+##.....#####............#
+##...........####..#.#..#
+##.....#####.####.......#
+##......................#
+##.....##########.......#
+#########################
+@name Crypt
+@theme dungeon
+@spawn 1 1
+@spawn 23 23
+@spawn 7 6
+@spawn 17 18
+@spawn 6 23
+@spawn 18 1
+@spawn 2 19
+@spawn 22 5
+@spawn 3 14
+@spawn 21 10
+@spawn 1 17
+@spawn 23 7
+@pickup rocket 12 9
+@pickup rocket 12 15
+@pickup mega 4 12
+@pickup mega 20 12
+@pickup railgun 4 21
+@pickup railgun 20 3
+@pickup shotgun 12 5
+@pickup shotgun 12 19
+@pickup smg 2 5
+@pickup smg 22 19
+@pickup armor 1 12
+@pickup armor 23 12
+@pickup health 6 8
+@pickup health 18 16
+@pickup health 9 20
+@pickup health 15 4
+@pickup ammo 9 2
+@pickup ammo 15 22
+@prop rubble 7.75 1.25 3.284
+@prop lantern 6.54 1.14 4.277
+@prop crate 7.75 4.4 1.571
+@prop crate 2.36 1.25 1.544
+@prop brazier 4.56 6.79 6.099
+@prop pillar 22.88 1.12 1.673
+@prop lantern 19.58 1.14 6.206
+@prop pillar 18.12 5.88 5.489
+@prop brazier 6.79 11.5 1.513
+@prop pillar 3.12 10.12 3.791
+@prop brazier 18.21 11.5 5.133
+@prop lantern 9.14 9.14 1.674
+@prop lantern 15.86 9.14 3.627
+@prop rubble 17.25 23.75 0.142
+@prop lantern 18.46 23.86 1.135
+@prop crate 17.25 20.6 4.713
+@prop crate 22.64 23.75 4.686
+@prop brazier 20.44 18.21 2.957
+@prop pillar 2.12 23.88 4.815
+@prop lantern 5.42 23.86 3.064
+@prop pillar 6.88 19.12 2.347
+@prop brazier 18.21 13.5 4.655
+@prop pillar 21.88 14.88 0.649
+@prop brazier 6.79 13.5 1.991
+@prop lantern 15.86 15.86 4.816
+@prop lantern 9.14 15.86 0.485

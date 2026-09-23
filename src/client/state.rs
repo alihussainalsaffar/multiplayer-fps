@@ -1,0 +1,221 @@
+//! What the client knows this frame, and what happened this frame.
+//!
+//! This is the seam between the two halves of the client. The core (network,
+//! interpolation, local movement, input) fills `ClientState` and emits
+//! `FxEvent`s; the presentation (rendering, effects, HUD, sound) only ever
+//! reads them. Neither half reaches into the other, which is what lets them
+//! be built and tested separately.
+
+use macroquad::math::{vec3, Vec2, Vec3};
+
+use crate::game::weapons::aim_dir;
+use crate::game::{GameMode, Map, MatchPhase, PickupKind, Weapon, EYE_HEIGHT};
+use crate::protocol::{PlayerSnap, Shot};
+use crate::rig::AnimState;
+
+/// The player at this keyboard. Position and aim are predicted locally, so
+/// moving never waits for the network; everything the server owns (health,
+/// ammo, score) comes from `ClientState::my_snap`.
+#[derive(Debug, Clone)]
+pub struct LocalPlayer {
+    pub x: f32,
+    pub y: f32,
+    pub yaw: f32,
+    /// Up positive, clamped to the look limit.
+    pub pitch: f32,
+    pub alive: bool,
+    /// Weapon in hand. Changes the moment a switch key is pressed; the server
+    /// confirms it a moment later.
+    pub weapon: Weapon,
+    /// Advances with distance walked: drives the view bob and footsteps.
+    pub walk_phase: f32,
+    /// 0 = standing, 1 = full speed, smoothed so the bob eases in and out.
+    pub speed: f32,
+    /// 0..1, spikes on each shot and decays: the viewmodel kick.
+    pub recoil: f32,
+    /// Seconds since this player last fired.
+    pub since_fire: f32,
+    /// 0..1 while a reload runs.
+    pub reload: Option<f32>,
+    /// 0..1 while a newly selected weapon is being raised.
+    pub raise: Option<f32>,
+    /// Seconds until respawn while dead.
+    pub respawn_in: f32,
+    pub protected: bool,
+}
+
+impl LocalPlayer {
+    pub fn new(x: f32, y: f32) -> LocalPlayer {
+        LocalPlayer {
+            x,
+            y,
+            yaw: 0.0,
+            pitch: 0.0,
+            alive: false,
+            weapon: Weapon::Pistol,
+            walk_phase: 0.0,
+            speed: 0.0,
+            recoil: 0.0,
+            since_fire: 10.0,
+            reload: None,
+            raise: None,
+            respawn_in: 0.0,
+            protected: false,
+        }
+    }
+
+    /// The camera position.
+    pub fn eye(&self) -> Vec3 {
+        vec3(self.x, EYE_HEIGHT, self.y)
+    }
+
+    /// Unit look direction.
+    pub fn look(&self) -> Vec3 {
+        aim_dir(self.yaw, self.pitch)
+    }
+}
+
+/// Another player, ready to draw.
+#[derive(Debug, Clone)]
+pub struct RemotePlayer {
+    /// The latest authoritative data: name, health, weapon, skin, team, flags.
+    pub snap: PlayerSnap,
+    /// Interpolated between snapshots for smooth drawing.
+    pub x: f32,
+    pub y: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Walk, aim, recoil and death, ready to hand to `HumanoidRig::append_posed`.
+    pub anim: AnimState,
+}
+
+/// A rocket in flight, interpolated for drawing.
+#[derive(Debug, Clone, Copy)]
+pub struct RocketView {
+    pub id: u32,
+    pub pos: Vec3,
+    pub dir: Vec3,
+    pub owner: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClientState {
+    pub my_id: u32,
+    pub mode: GameMode,
+    pub map: Map,
+    pub me: LocalPlayer,
+    /// The server's latest word on this player (None until the first snapshot).
+    pub my_snap: Option<PlayerSnap>,
+    /// Everyone else, interpolated.
+    pub remotes: Vec<RemotePlayer>,
+    /// Every player including this one, latest snapshot, for the scoreboard.
+    pub scoreboard: Vec<PlayerSnap>,
+    /// Availability of each pickup spot, same order as `map.pickups`.
+    pub pickups: Vec<bool>,
+    pub rockets: Vec<RocketView>,
+    pub phase: MatchPhase,
+    /// Seconds left in the current phase, counted down between snapshots.
+    pub time_left: f32,
+    pub team_score: (i32, i32),
+    /// Round trip to the server in milliseconds.
+    pub ping_ms: u32,
+    /// Frames per second, smoothed so the number is readable.
+    pub fps: f32,
+    /// Seconds since the game window opened; drives idle animations.
+    pub time: f32,
+    /// Some while the chat line is open for typing.
+    pub chat_input: Option<String>,
+    /// True while the connection looks lost (no snapshot for a while).
+    pub stalled: bool,
+}
+
+impl ClientState {
+    pub fn new(my_id: u32, mode: GameMode, map: Map) -> ClientState {
+        let pickups = vec![true; map.pickups.len()];
+        ClientState {
+            my_id,
+            mode,
+            map,
+            me: LocalPlayer::new(1.5, 1.5),
+            my_snap: None,
+            remotes: Vec::new(),
+            scoreboard: Vec::new(),
+            pickups,
+            rockets: Vec::new(),
+            phase: MatchPhase::Warmup,
+            time_left: 0.0,
+            team_score: (0, 0),
+            ping_ms: 0,
+            fps: 0.0,
+            time: 0.0,
+            chat_input: None,
+            stalled: false,
+        }
+    }
+
+    /// Anyone's latest data by id, this player included.
+    pub fn player(&self, id: u32) -> Option<&PlayerSnap> {
+        self.scoreboard.iter().find(|p| p.id == id)
+    }
+
+    /// A player's display name, or a placeholder for someone who left.
+    pub fn name_of(&self, id: u32) -> String {
+        self.player(id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| if id == 0 { "world".into() } else { format!("#{id}") })
+    }
+
+    /// Where a player is right now, as drawn: predicted for us, interpolated
+    /// for everyone else.
+    pub fn position_of(&self, id: u32) -> Option<Vec2> {
+        if id == self.my_id {
+            return Some(Vec2::new(self.me.x, self.me.y));
+        }
+        self.remotes
+            .iter()
+            .find(|r| r.snap.id == id)
+            .map(|r| Vec2::new(r.x, r.y))
+    }
+}
+
+/// Something that happened this frame. The core emits these; effects, the
+/// HUD and sound each react to the ones they care about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FxEvent {
+    /// A shot to draw and hear. `mine` is true for this player's own shots,
+    /// which are emitted locally the moment the trigger is pulled (the server's
+    /// echo of them is dropped, so there is never a double tracer).
+    Shot { shot: Shot, mine: bool },
+    /// One of our shots landed.
+    HitConfirmed {
+        victim: u32,
+        damage: i32,
+        headshot: bool,
+    },
+    /// We were hit. `from` is where the shooter stood, for the direction arrow.
+    Hurt { from: Option<Vec2>, damage: i32 },
+    Kill {
+        killer: u32,
+        victim: u32,
+        weapon: Weapon,
+        headshot: bool,
+    },
+    Pickup {
+        player: u32,
+        spot: u16,
+        kind: PickupKind,
+    },
+    Spawn { player: u32, x: f32, y: f32 },
+    Explosion { pos: Vec3 },
+    Chat { player: u32, text: String },
+    Announce { text: String },
+    /// Local: this player started reloading.
+    Reload { weapon: Weapon },
+    /// Local: this player selected another weapon.
+    Switch { weapon: Weapon },
+    /// Local: the trigger was pulled on an empty weapon.
+    DryFire,
+    /// A step, for footstep sounds. `mine` for this player's own feet.
+    Footstep { pos: Vec3, mine: bool },
+    PhaseChanged { phase: MatchPhase },
+}

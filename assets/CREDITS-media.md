@@ -1,0 +1,164 @@
+# Media credits: textures, sounds, music, fonts
+
+This file covers everything under `assets/textures/`, `assets/sounds/`,
+`assets/music/` and `assets/fonts/`. 3D models are credited separately in
+`assets/models/CREDITS.md`. The procedurally generated `assets/*.wav` files
+(from `assets/make_sounds.py`) are original to this project and are not
+listed here.
+
+Every file below is **CC0 1.0 Universal (public domain dedication)**
+(https://creativecommons.org/publicdomain/zero/1.0/), except three gunshot
+sounds (`sounds/pistol.wav`, `sounds/smg.wav` and `sounds/shotgun.wav`),
+which are **CC-BY 3.0**. Their attribution is required and is given below.
+For the CC0 files attribution is optional, but we credit the authors anyway. Each licence was checked
+against the pack's own `License.txt` (Kenney) or the source page's licence
+field (ambientCG, OpenGameArt).
+
+| Source | Author | Licence confirmed at |
+|---|---|---|
+| ambientCG | Lennart Demes (ambientCG.com) | https://docs.ambientcg.com/license/ ("All ambientCG assets use the Creative Commons CC0 1.0 Universal License") |
+| Kenney audio and font packs | Kenney Vleugels (www.kenney.nl) | `License.txt` inside each zip: "License: (Creative Commons Zero, CC0)" |
+| OpenGameArt "Gunshot Sounds" | Vincent Sevedge (uploaded by Tabasco) | The OGA page says CC0, but `sounds/creativecommons.txt` inside the zip says "Copyright (c) 2009 Vincent Sevedge ... Creative Commons Attribution 3.0 Unported License". We therefore treat it as **CC-BY 3.0** (https://creativecommons.org/licenses/by/3.0/), the stricter of the two, and attribute it. |
+| OpenGameArt "Gun reload sounds" | springyspringo | https://opengameart.org/content/gun-reload-sounds (License(s): CC0) |
+| OpenGameArt "4 Chiptunes (Adventure)" | Juhani Junkala (uploaded as SubspaceAudio) | https://opengameart.org/content/4-chiptunes-adventure (License(s): CC0) |
+
+---
+
+## 1. Textures: `assets/textures/<theme>/{wall,floor,ceiling}.png`
+
+All textures come from **ambientCG** (CC0). For each one we downloaded the
+`1K-JPG` zip and used only the `*_Color.jpg` (albedo) map.
+
+What we changed, for all of them:
+1. Downscaled 1024x1024 to **256x256 PNG** with Pillow (Lanczos). The image
+   was first tiled 3x3, then resized, then the centre tile was cropped out, so
+   the filter wraps around the edges and the result stays seamlessly tileable.
+2. Brightness was rescaled (a linear gain) so the mean luminance matches
+   the target below, which keeps the ceiling the darkest surface in each
+   theme.
+3. Extra changes are listed per file.
+
+Download URL pattern: `https://ambientcg.com/get?file=<AssetID>_1K-JPG.zip`
+Source page pattern: `https://ambientcg.com/view?id=<AssetID>`
+
+| File | ambientCG asset | What it is | Mean luma (0-255) | Extra changes |
+|---|---|---|---|---|
+| `facility/wall.png` | [MetalPlates002](https://ambientcg.com/view?id=MetalPlates002) | Brushed steel panels with rivets | 128 | none |
+| `facility/floor.png` | [DiamondPlate008C](https://ambientcg.com/view?id=DiamondPlate008C) | Grey diamond/tread plate | 92 | darkened |
+| `facility/ceiling.png` | [MetalPlates015A](https://ambientcg.com/view?id=MetalPlates015A) | Dark octagon grate panel | 52 | darkened |
+| `dungeon/wall.png` | [Bricks076A](https://ambientcg.com/view?id=Bricks076A) | Rough grey stone blocks | 112 | none |
+| `dungeon/floor.png` | [PavingStones119](https://ambientcg.com/view?id=PavingStones119) | Cobblestone / setts with mossy joints | 84 | darkened |
+| `dungeon/ceiling.png` | [WoodFloor043](https://ambientcg.com/view?id=WoodFloor043) | Dark knotted wooden planks, used as ceiling beams | 48 | darkened |
+| `neon/wall.png` | [MetalPlates016A](https://ambientcg.com/view?id=MetalPlates016A) | Octagon trim pattern turned into glowing trim | 77 | Recoloured: we thresholded the octagon bars from the albedo into a mask. Bars became dark-blue panels on a near-black base, the bar outlines (dilate minus erode) became bright cyan lines (90,245,255), and a Gaussian-blur halo was added for the glow. All filtering used wrap-around padding, so it still tiles. |
+| `neon/floor.png` | [Tiles052](https://ambientcg.com/view?id=Tiles052) | Black glossy marble tiles with a fine grout grid | 30 | 50% multiply tint towards violet (170,120,255) |
+| `neon/ceiling.png` | [Tiles129B](https://ambientcg.com/view?id=Tiles129B) | Very dark hexagon mesh | 16 | 50% multiply tint towards purple (120,90,200), darkened |
+
+We checked tileability by comparing opposite edges at 1K and by looking at a
+2x2 tiled preview of every final PNG. None of them shows a visible seam.
+
+---
+
+## 2. Sound effects: `assets/sounds/*.wav`
+
+Output format: **16-bit PCM WAV, 44100 Hz, mono**. Processing for every file:
+1. Decoded with ffmpeg (`-ac 1 -ar 44100`, downmix to mono).
+2. Leading silence trimmed below -45 dB relative to the file peak, with a
+   2 ms fade-in kept. Trailing silence trimmed below -55 dB.
+3. Cut to the maximum length shown, with a short squared fade-out where the
+   file was cut.
+4. **Peak-normalised** to the level shown: -3 dBFS for weapons and hit
+   feedback, -4 to -6 dBFS for pickups and UI, -10 dBFS for hover, and
+   **-14 dBFS for footsteps**.
+5. Written as 16-bit PCM.
+
+### Source packs
+
+| Pack | Download URL | Source page |
+|---|---|---|
+| Kenney Sci-Fi Sounds 1.0 | https://kenney.nl/media/pages/assets/sci-fi-sounds/6b296f9ecf-1677589334/kenney_sci-fi-sounds.zip | https://kenney.nl/assets/sci-fi-sounds |
+| Kenney Impact Sounds 1.0 | https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip | https://kenney.nl/assets/impact-sounds |
+| Kenney Interface Sounds 1.0 | https://kenney.nl/media/pages/assets/interface-sounds/fa43c1dd4d-1677589452/kenney_interface-sounds.zip | https://kenney.nl/assets/interface-sounds |
+| Kenney Digital Audio | https://kenney.nl/media/pages/assets/digital-audio/216eac4753-1677590265/kenney_digital-audio.zip | https://kenney.nl/assets/digital-audio |
+| Kenney RPG Audio | https://kenney.nl/media/pages/assets/rpg-audio/8e99002d76-1677590336/kenney_rpg-audio.zip | https://kenney.nl/assets/rpg-audio |
+| Kenney UI Audio | https://kenney.nl/media/pages/assets/ui-audio/490d233f68-1677590494/kenney_ui-audio.zip | https://kenney.nl/assets/ui-audio |
+| Kenney Music Jingles | https://kenney.nl/media/pages/assets/music-jingles/f37e530b9e-1677590399/kenney_music-jingles.zip | https://kenney.nl/assets/music-jingles |
+| OpenGameArt "Gunshot Sounds" (Vincent Sevedge / Tabasco), **CC-BY 3.0** | https://opengameart.org/sites/default/files/sounds.zip | https://opengameart.org/content/gunshot-sounds |
+| OpenGameArt "Gun reload sounds" (springyspringo) | https://opengameart.org/sites/default/files/gunreload1.wav | https://opengameart.org/content/gun-reload-sounds |
+
+### File → source mapping
+
+| File | Pack | Source file in pack | Licence | Changes beyond the standard processing |
+|---|---|---|---|---|
+| `pistol.wav` | OGA Gunshot Sounds | `sounds/cz.wav` (CZ-52 pistol): first shot, starting at 0.262 s | **CC-BY 3.0**, Vincent Sevedge | cut to 0.50 s, -3 dBFS |
+| `smg.wav` | OGA Gunshot Sounds | `sounds/sks.wav` (SKS rifle): first shot, starting at 0.30 s | **CC-BY 3.0**, Vincent Sevedge | pitched up 12% (`asetrate`), 180 Hz high-pass, cut to 0.28 s for a snappy auto-fire sound, -3 dBFS |
+| `shotgun.wav` | OGA Gunshot Sounds | `sounds/shotty.wav`, starting at 0.125 s | **CC-BY 3.0**, Vincent Sevedge | cut to 0.57 s, -3 dBFS |
+| `railgun.wav` | Kenney Sci-Fi Sounds | `Audio/laserLarge_000.ogg` | CC0 | -3 dBFS |
+| `rocket_fire.wav` | Kenney Sci-Fi Sounds | `Audio/thrusterFire_000.ogg` | CC0 | first 0.7 s, 30 ms fade-in, exponential fade-out (launch whoosh), -3 dBFS |
+| `explosion.wav` | Kenney Sci-Fi Sounds | `Audio/explosionCrunch_000.ogg` + `Audio/lowFrequency_explosion_001.ogg` | CC0 | the two files mixed (each peak-normalised first), cut to 1.0 s, -3 dBFS |
+| `reload.wav` | OGA Gun reload sounds | `gunreload1.wav` | CC0 | -4 dBFS |
+| `switch.wav` | Kenney RPG Audio | `Audio/metalClick.ogg` | CC0 | cut to 0.35 s, -4 dBFS |
+| `empty.wav` | Kenney Interface Sounds | `Audio/toggle_004.ogg` | CC0 | -5 dBFS |
+| `hitmarker.wav` | Kenney Interface Sounds | `Audio/tick_004.ogg` | CC0 | -4 dBFS |
+| `headshot.wav` | Kenney Interface Sounds | `Audio/glass_002.ogg` (a 2 kHz ping) | CC0 | -3 dBFS |
+| `hurt.wav` | Kenney Impact Sounds | `Audio/impactPunch_medium_000.ogg` | CC0 | -3 dBFS |
+| `death.wav` | Kenney Digital Audio | `Audio/phaserDown3.ogg` | CC0 | -3 dBFS |
+| `frag.wav` | Kenney Interface Sounds | `Audio/confirmation_002.ogg` | CC0 | -3 dBFS |
+| `pickup_health.wav` | Kenney Digital Audio | `Audio/powerUp2.ogg` | CC0 | -4 dBFS |
+| `pickup_armor.wav` | Kenney Digital Audio | `Audio/powerUp7.ogg` | CC0 | -4 dBFS |
+| `pickup_ammo.wav` | Kenney RPG Audio | `Audio/metalLatch.ogg` | CC0 | -4 dBFS |
+| `pickup_weapon.wav` | Kenney Digital Audio | `Audio/powerUp9.ogg` | CC0 | -4 dBFS |
+| `step1.wav` | Kenney Impact Sounds | `Audio/footstep_concrete_000.ogg` | CC0 | -14 dBFS |
+| `step2.wav` | Kenney Impact Sounds | `Audio/footstep_concrete_001.ogg` | CC0 | -14 dBFS |
+| `step3.wav` | Kenney Impact Sounds | `Audio/footstep_concrete_002.ogg` | CC0 | -14 dBFS |
+| `respawn.wav` | Kenney Sci-Fi Sounds | `Audio/forceField_000.ogg` | CC0 | cut to 0.9 s, -5 dBFS |
+| `ui_click.wav` | Kenney UI Audio | `Audio/click1.ogg` | CC0 | -6 dBFS |
+| `ui_hover.wav` | Kenney UI Audio | `Audio/rollover2.ogg` | CC0 | -10 dBFS |
+| `match_start.wav` | Kenney Music Jingles | `Audio/8-Bit jingles/jingles_NES03.ogg` (rising) | CC0 | -4 dBFS |
+| `match_end.wav` | Kenney Music Jingles | `Audio/8-Bit jingles/jingles_NES00.ogg` | CC0 | -4 dBFS |
+| `countdown.wav` | Kenney Interface Sounds | `Audio/bong_001.ogg` | CC0 | -4 dBFS |
+| `chat.wav` | Kenney Interface Sounds | `Audio/pluck_002.ogg` | CC0 | -6 dBFS |
+
+**Required attribution (CC-BY 3.0):** `pistol.wav`, `smg.wav` and
+`shotgun.wav` are derived from "Gunshot Sounds" by Vincent Sevedge, uploaded
+to OpenGameArt by Tabasco (https://opengameart.org/content/gunshot-sounds).
+They are licensed under CC-BY 3.0
+(https://creativecommons.org/licenses/by/3.0/). Changes: trimmed to a single
+shot, downmixed to mono, resampled to 44.1 kHz and peak-normalised. `smg.wav`
+is also pitched up and high-passed.
+
+---
+
+## 3. Music: `assets/music/*.ogg`
+
+Both tracks are by **Juhani Junkala**, from "4 Chiptunes (Adventure)" (also
+sold as part of SubspaceAudio's "400 Indie Game Music Loops"). Licence:
+**CC0**, confirmed on the OpenGameArt page. Both tracks loop seamlessly.
+
+| File | Source file | Download URL | Length | Changes |
+|---|---|---|---|---|
+| `battle.ogg` | `Juhani Junkala [Chiptune Adventures] 3. Boss Fight.ogg` | https://opengameart.org/sites/default/files/Juhani%20Junkala%20%5BChiptune%20Adventures%5D%203.%20Boss%20Fight.ogg | 71.7 s | Static gain of -6.6 dB (-11.4 LUFS to about -18 LUFS). Re-encoded as OGG Vorbis, stereo, 44100 Hz, `-q:a 3`. Length is kept to the sample, so the loop is preserved. |
+| `menu.ogg` | `Juhani Junkala [Chiptune Adventures] 4. Stage Select.ogg` | https://opengameart.org/sites/default/files/Juhani%20Junkala%20%5BChiptune%20Adventures%5D%204.%20Stage%20Select.ogg | 21.3 s | Static gain of -6.8 dB (to about -20 LUFS, quieter than battle). Re-encoded as OGG Vorbis, stereo, 44100 Hz, `-q:a 3`. Loop preserved. |
+
+Source page: https://opengameart.org/content/4-chiptunes-adventure
+
+Format note: macroquad 0.4.15's `load_sound_from_bytes` hands the bytes to
+`quad-snd` 0.2.8. On desktop, quad-snd decodes with `audrey` 0.3 built with
+the `wav` and `ogg_vorbis` (lewton) features, so OGG Vorbis loads directly.
+quad-snd resamples anything that is not 44100 Hz with a nearest-neighbour
+resampler, so every sound and music file here is 44100 Hz to avoid that.
+
+---
+
+## 4. Fonts: `assets/fonts/*.ttf`
+
+From **Kenney Fonts** (CC0):
+https://kenney.nl/media/pages/assets/kenney-fonts/8d5435c213-1677661710/kenney_kenney-fonts.zip
+(page: https://kenney.nl/assets/kenney-fonts)
+
+| File | Source file in pack | Changes |
+|---|---|---|
+| `hud.ttf` | `Fonts/Kenney Future.ttf` | renamed only |
+| `ui.ttf` | `Fonts/Kenney Future Narrow.ttf` | renamed only |
+
+Note: Kenney Future draws lowercase letters as small capitals, so all text
+appears in capitals.
