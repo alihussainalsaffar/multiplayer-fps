@@ -55,9 +55,10 @@ const MAX_STEP: f32 = 0.25;
 const CROUCH_RANGE: f32 = 6.0;
 /// ...on this share of the enemies it engages there.
 const CROUCH_CHANCE: f32 = 0.4;
-/// Grenades go at enemies this far away: further than its own blast, near
-/// enough to land the throw.
-const GRENADE_MIN_RANGE: f32 = 3.0;
+/// Grenades go at enemies this far away: well beyond its own blast (a
+/// grenade bounces, and one that rolls back is a suicide), near enough to
+/// land the throw.
+const GRENADE_MIN_RANGE: f32 = 5.0;
 const GRENADE_MAX_RANGE: f32 = 9.0;
 /// Seconds between a bot's throws, give or take a couple.
 const THROW_PAUSE: f32 = 12.0;

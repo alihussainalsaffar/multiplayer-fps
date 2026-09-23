@@ -94,7 +94,7 @@ impl Autopilot {
             // Crouch to steady long shots now and then; lob a grenade at a
             // middle distance when one is ready.
             intent.crouch = distance > 7.0 && (state.time * 0.3).sin() > 0.3;
-            if (3.0..9.0).contains(&distance) && self.grenade_in <= 0.0 && state.me.grenades > 0 {
+            if (5.0..9.0).contains(&distance) && self.grenade_in <= 0.0 && state.me.grenades > 0 {
                 intent.throw_grenade = true;
                 self.grenade_in = self.rng.range(8.0, 14.0);
             }
@@ -109,8 +109,8 @@ impl Autopilot {
                 aim_dir(state.me.yaw, 0.0),
                 3.0,
             );
-            if ahead < 0.9 || self.rethink_in <= 0.0 {
-                self.heading = state.me.yaw + self.rng.range(0.9, 2.4) * if self.rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
+            if ahead < 1.2 || self.rethink_in <= 0.0 {
+                self.heading = self.open_heading(state);
                 self.rethink_in = self.rng.range(1.5, 4.0);
             }
             intent.turn = step_angle(state.me.yaw, self.heading, TURN_RATE * 0.6 * dt);
@@ -137,6 +137,25 @@ impl Autopilot {
             }
         }
         intent
+    }
+}
+
+impl Autopilot {
+    /// A heading with room to walk: the longest clear view of a few tried
+    /// around the compass (a little randomness so it does not pace one
+    /// corridor forever), never straight back the way it came when avoidable.
+    fn open_heading(&mut self, state: &ClientState) -> f32 {
+        let mut best = (f32::MIN, state.me.yaw);
+        for k in 0..12 {
+            let heading = state.me.yaw + k as f32 * std::f32::consts::TAU / 12.0;
+            let room = wall_distance(&state.map.maze, state.me.eye(), aim_dir(heading, 0.0), 12.0);
+            let behind = angle_between(state.me.yaw, heading).abs() > 2.6;
+            let score = room * self.rng.range(0.6, 1.0) - if behind { 3.0 } else { 0.0 };
+            if score > best.0 {
+                best = (score, heading);
+            }
+        }
+        best.1
     }
 }
 
