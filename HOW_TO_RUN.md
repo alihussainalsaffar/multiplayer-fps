@@ -26,15 +26,34 @@ for gamepads) and takes a couple of minutes. After that, builds take seconds.
 Always play the `--release` build: the debug build runs, but the release build
 is the one with the smooth frame rate.
 
-## 3. Play on your own (quickest)
+## 3. The main menu (quickest)
 
 ```bash
-cargo run --release --bin client -- --gui
+cargo run --release --bin client
 ```
 
-Choose **Practice** in the main menu. It starts a local server and drops you
-straight into a match against 5 bots. **Settings** has three tabs: General
-(video, sound, HUD), Controls and Gamepad, where you rebind keys and buttons.
+The game opens on the main menu:
+
+- **Play vs bots**: the match setup screen.
+  - **Map**: pick one from the list with a live preview of its layout. There are generated arenas ("New layout" rerolls one), three maze levels, the hand-made maps in `mazes/`, and any map you make in the editor.
+  - **Look**: the map's own theme, or classic, facility, dungeon or neon.
+  - **Mode**: deathmatch, team deathmatch or last man standing.
+  - **Bots**: 0–15, and their skill.
+  - **Score to win** and **time limit**.
+  - **Your name**: type to edit.
+
+  **Start** runs a private server and puts you in the match. It remembers your choices for next time.
+- **Multiplayer**
+  - **Join a game**: games running on your network appear in the list by themselves. You can also type an address; saved servers are listed with 1–9.
+  - **Host a game**: the same setup screen. **Host** runs the server on the standard port (`34254`), so others can join. The screen shows the address to give them, and the game also appears in their LAN list.
+- **Settings**: General (display, video, sound, HUD), Controls and Gamepad, where you rebind keys and buttons.
+- **Quit**
+
+Leaving a match (pause menu → Disconnect) brings you back to the menu and stops
+any server the menu started.
+
+**Windowed or fullscreen:** Settings → General → Display, or press **F11**
+anywhere, in the menus or in game. The choice is saved.
 
 ## 4. Play with others
 
@@ -64,7 +83,7 @@ cargo run --release --bin server -- --help                           # every opt
 Console login, the way the subject describes it:
 
 ```bash
-cargo run --release --bin client
+cargo run --release --bin client -- --console
 ```
 
 ```
@@ -77,9 +96,9 @@ Save this server as (alias, blank to skip):
   address (e.g. `192.168.1.20`). The port `:34254` is added for you.
 - **Alias**: optional. Next time you can type the alias instead of the address.
 
-Or use the graphical login, `cargo run --release --bin client -- --gui`, then
-**Online**. Servers running on your network appear in the list automatically;
-click one and connect.
+Or run the client without options and choose **Multiplayer → Join a game**.
+Servers running on your network appear in the list automatically; click one
+and connect.
 
 ### More players and other machines
 
@@ -104,6 +123,7 @@ can't connect, allow UDP port `34254` through the firewall.
 | Quick chat | F5–F8 | D-pad |
 | 1974 vector look | F1 | |
 | FPS, then network graph | F3 | |
+| Windowed / fullscreen | F11 | |
 | Pause menu | Esc | Start |
 
 You can change all of these under **Settings → Controls** (pause menu or main
@@ -133,7 +153,8 @@ cargo run --release --bin client -- --autoplay                          # the cl
 cargo run --release --bin client -- --sim-lag 80 --sim-jitter 20 --sim-loss 5   # a bad network
 cargo run --release --example render_preview                           # renderer sandbox
 cargo run --release --example hud_preview                              # HUD scenes
-cargo run --release --example input_preview                            # menus and controls
+cargo run --release --example input_preview                            # settings and controls
+cargo run --release --example menu_preview                             # main menu and match setup
 ```
 
 ## 8. Tests
@@ -143,7 +164,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-There are 431 tests, and clippy reports nothing. `tests/network.rs` starts the
+There are 438 tests, and clippy reports nothing. `tests/network.rs` starts the
 real server and connects **12 clients at once** over UDP.
 
 ## 9. If something goes wrong

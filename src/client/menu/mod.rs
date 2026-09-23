@@ -1,5 +1,6 @@
-//! Menus: the pause menu over a running game, the settings screen (General,
-//! Controls and Gamepad tabs), and the main menu of the graphical launcher.
+//! Menus: the main menu (play vs bots, multiplayer, settings), the match
+//! setup screen with its map preview, the settings screen (General, Controls
+//! and Gamepad tabs), and the pause menu over a running game.
 //!
 //! Immediate-mode: each frame the menu is drawn and its widgets answer "was I
 //! clicked / changed?" in the same call, so a setting changed anywhere else
@@ -14,6 +15,7 @@ pub mod general;
 pub mod nav;
 pub mod pad_page;
 pub mod screen;
+pub mod setup;
 pub mod ui;
 
 use macroquad::prelude::*;
@@ -22,6 +24,7 @@ use super::input::gamepad::{self, PadInput, PadStyle};
 use super::input::Device;
 use super::settings::Settings;
 pub use screen::{Outcome as SettingsOutcome, SettingsScreen, TAB_CONTROLS, TAB_GAMEPAD, TAB_GENERAL};
+pub use setup::{SetupOutcome, SetupScreen};
 use ui::{dim_screen, hints, pad_toast, panel, text_centered, Ui, DIM, FILL};
 
 /// Crosshair colours offered in the settings, as 0xRRGGBB.
@@ -168,13 +171,13 @@ impl PauseMenu {
 /// What the player picked on the main menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainChoice {
-    Online,
-    Practice,
+    PlayBots,
+    Multiplayer,
     Settings,
     Quit,
 }
 
-const MAIN_ITEMS: [&str; 4] = ["Play online", "Practice vs bots", "Settings", "Quit"];
+const MAIN_ITEMS: [&str; 4] = ["Play vs bots", "Multiplayer", "Settings", "Quit"];
 
 /// The title screen of the graphical launcher.
 #[derive(Default)]
@@ -232,7 +235,7 @@ impl MainMenu {
                 let style = gamepad::active_name().map_or(PadStyle::Xbox, |n| gamepad::style_for_name(&n));
                 format!("D-pad or stick to choose   {} to select", PadInput::South.label(style))
             }
-            Device::KeyboardMouse => "Esc quits   ·   everything is also available from the console client".to_string(),
+            Device::KeyboardMouse => "Arrows or mouse to choose   ·   F11 fullscreen   ·   Esc quits".to_string(),
         };
         text_centered(&hint, screen_width() / 2.0, screen_height() - 24.0, 16.0, DIM);
         pad_line(screen_height() - 50.0);
@@ -242,10 +245,60 @@ impl MainMenu {
             return Some(MainChoice::Quit);
         }
         match choice {
-            Some(0) => Some(MainChoice::Online),
-            Some(1) => Some(MainChoice::Practice),
+            Some(0) => Some(MainChoice::PlayBots),
+            Some(1) => Some(MainChoice::Multiplayer),
             Some(2) => Some(MainChoice::Settings),
             Some(3) => Some(MainChoice::Quit),
+            _ => None,
+        }
+    }
+}
+
+/// What the player picked on the multiplayer menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiplayerChoice {
+    /// Find a game on the network, or type an address.
+    Join,
+    /// Run a server here for others to join.
+    Host,
+    Back,
+}
+
+const MULTIPLAYER_ITEMS: [&str; 3] = ["Join a game", "Host a game", "Back"];
+
+/// Join or host, between the main menu and the next screen.
+#[derive(Default)]
+pub struct MultiplayerMenu {
+    ui: Ui,
+}
+
+impl MultiplayerMenu {
+    pub fn new() -> MultiplayerMenu {
+        MultiplayerMenu::default()
+    }
+
+    pub fn frame(&mut self, time: f32) -> Option<MultiplayerChoice> {
+        clear_background(Color::new(0.03, 0.035, 0.05, 1.0));
+        draw_backdrop(time);
+        let nav = nav::read();
+        if nav.back {
+            return Some(MultiplayerChoice::Back);
+        }
+        self.ui.begin(&nav);
+        let clicked = button_column(&mut self.ui, "MULTIPLAYER", &MULTIPLAYER_ITEMS);
+        self.ui.end();
+        text_centered(
+            "Join: games on your network are listed automatically   ·   Host: others join you",
+            screen_width() / 2.0,
+            screen_height() - 24.0,
+            16.0,
+            DIM,
+        );
+        pad_toast();
+        match clicked {
+            Some(0) => Some(MultiplayerChoice::Join),
+            Some(1) => Some(MultiplayerChoice::Host),
+            Some(2) => Some(MultiplayerChoice::Back),
             _ => None,
         }
     }

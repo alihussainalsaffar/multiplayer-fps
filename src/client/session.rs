@@ -112,6 +112,7 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
             menu.open();
             input.grab_mouse(false);
         }
+        crate::client::display::handle_toggle_key(settings);
         if intent.toggle_classic {
             settings.classic_render = !settings.classic_render;
             settings.save();

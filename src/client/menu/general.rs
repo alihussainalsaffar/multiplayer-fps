@@ -4,10 +4,11 @@ use macroquad::math::Rect;
 
 use super::ui::{row_label, text, Ui, DIM};
 use super::{skin_name, CROSSHAIR_COLORS};
+use crate::client::display;
 use crate::client::settings::{Settings, CHARACTER_SKINS, FPS_CAPS};
 
 pub const ROW_H: f32 = 36.0;
-pub const ROWS: usize = 14;
+pub const ROWS: usize = 15;
 
 fn percent(value: f32) -> String {
     format!("{:.0}%", value * 100.0)
@@ -43,6 +44,14 @@ pub fn page(ui: &mut Ui, settings: &mut Settings, x: f32, top: f32, w: f32) -> b
     let mut cap = FPS_CAPS.iter().position(|&c| c == settings.fps_cap).unwrap_or(1);
     if ui.cycler_row(r, i, "Frame rate cap", &caps, &mut cap) {
         settings.fps_cap = FPS_CAPS[cap];
+        changed = true;
+    }
+    let (r, i) = next();
+    let modes: Vec<String> = display::MODES.iter().map(|m| m.to_string()).collect();
+    let mut mode = display::index_of(settings);
+    if ui.cycler_row(r, i, "Display (F11)", &modes, &mut mode) {
+        settings.fullscreen = mode == 1;
+        display::apply(settings);
         changed = true;
     }
     let (r, i) = next();

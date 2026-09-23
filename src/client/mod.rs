@@ -7,6 +7,7 @@
 pub mod announcer;
 pub mod audio;
 pub mod autopilot;
+pub mod display;
 pub mod effects;
 pub mod frame;
 pub mod hud;

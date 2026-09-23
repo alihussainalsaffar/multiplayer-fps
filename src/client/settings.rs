@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 
 use super::input::{Bindings, CrouchMode, GamepadSettings};
+use super::practice::MatchSetup;
 
 /// How many humanoid skins exist on top of the classic eyeball (skin 0).
 pub const CHARACTER_SKINS: u8 = 18;
@@ -49,6 +50,10 @@ pub struct Settings {
     pub crouch_mode: CrouchMode,
     /// The four quick-chat presets (D-pad by default).
     pub quick_chat: [String; 4],
+    /// Fill the screen rather than a window (F11 or Alt+Enter toggles).
+    pub fullscreen: bool,
+    /// The last match set up from the menu, offered again next time.
+    pub last_match: MatchSetup,
 }
 
 /// The quick-chat presets out of the box.
@@ -75,6 +80,8 @@ impl Default for Settings {
             gamepad: GamepadSettings::default(),
             crouch_mode: CrouchMode::Hold,
             quick_chat: DEFAULT_QUICK_CHAT.map(String::from),
+            fullscreen: false,
+            last_match: MatchSetup::default(),
         }
     }
 }
@@ -125,7 +132,7 @@ impl Settings {
                 _ => None,
             };
             let key = key.trim();
-            if s.bindings.parse_line(key, value) || s.gamepad.parse_line(key, value) {
+            if s.bindings.parse_line(key, value) || s.gamepad.parse_line(key, value) || s.last_match.parse_line(key, value) {
                 continue;
             }
             match key {
@@ -148,6 +155,7 @@ impl Settings {
                         .unwrap_or(s.crosshair_color)
                 }
                 "classic_render" => s.classic_render = boolean(value).unwrap_or(s.classic_render),
+                "fullscreen" => s.fullscreen = boolean(value).unwrap_or(s.fullscreen),
                 "crouch_mode" => s.crouch_mode = CrouchMode::from_code(value).unwrap_or(s.crouch_mode),
                 "quick_chat.1" | "quick_chat.2" | "quick_chat.3" | "quick_chat.4" => {
                     let i = (key.as_bytes()[key.len() - 1] - b'1') as usize;
@@ -168,7 +176,7 @@ impl Settings {
             "# maze wars settings - edit freely, bad values fall back to defaults\n\
              name = {}\nskin = {}\nsensitivity = {}\ninvert_y = {}\nfov = {}\n\
              fps_cap = {}\nvsync = {}\nmaster_volume = {}\nsfx_volume = {}\n\
-             music_volume = {}\nshow_fps = {}\nshow_net_graph = {}\ncrosshair_color = #{:06x}\nclassic_render = {}\n",
+             music_volume = {}\nshow_fps = {}\nshow_net_graph = {}\ncrosshair_color = #{:06x}\nclassic_render = {}\nfullscreen = {}\n",
             self.name,
             self.skin,
             self.sensitivity,
@@ -182,7 +190,8 @@ impl Settings {
             self.show_fps,
             self.show_net_graph,
             self.crosshair_color,
-            self.classic_render
+            self.classic_render,
+            self.fullscreen
         );
         text.push_str(&format!("
 # controls
@@ -194,6 +203,7 @@ crouch_mode = {}
         }
         self.gamepad.write_text(&mut text);
         self.bindings.write_text(&mut text);
+        self.last_match.write_text(&mut text);
         text
     }
 

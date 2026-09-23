@@ -14,19 +14,29 @@ arenas, over a client-server **UDP** protocol, in Rust with
 
 ```console
 cargo build --release
+cargo run --release --bin client
+```
 
+The client opens on the **main menu**:
+- **Play vs bots** opens the match setup screen. Pick the map from a list with a live preview (arenas, maze levels, the hand-made maps and your own), the look, the mode, the number of bots and their skill, the score to win, the time limit and your name. Start runs a private server with bots and drops you in.
+- **Multiplayer → Join a game** shows a login screen that lists the games on your network automatically. You can also type an address, and saved servers are remembered.
+- **Multiplayer → Host a game** uses the same setup screen, runs the server on the standard port for others, and shows the address they join at.
+- **Settings** has three tabs: General (display, video, sound, HUD), Controls and Gamepad.
+
+**Windowed or fullscreen:** Settings → General → Display, or **F11** at any
+time. The choice is remembered.
+
+The console login from the subject is still there:
+
+```console
 # terminal 1: a server with 5 bots on a generated arena
 cargo run --release --bin server -- --arena medium --bots 5
 
 # terminal 2..n: one per player
-cargo run --release --bin client
+cargo run --release --bin client -- --console
 Enter IP Address: 127.0.0.1
 Enter Name: alice
 ```
-
-Or run `cargo run --release --bin client -- --gui` for the menus: **Online** (a
-login screen that also finds games on your network), **Practice** (starts a
-local server with bots for you), **Settings** and **Quit**.
 
 ## What is in the game
 
@@ -94,6 +104,7 @@ local server with bots for you), **Settings** and **Quit**.
 | Scoreboard / chat | Tab / T or Enter (`/t ` = team) | View |
 | Quick chat | F5–F8 | D-pad |
 | Vector look / FPS and graph | F1 / F3 | |
+| Windowed / fullscreen | F11 | |
 | Pause menu | Esc | Start |
 
 **Networking**
@@ -121,7 +132,8 @@ can't see through walls, and they steer around each other.
 ## Client options
 
 ```text
---gui            menus and the graphical login (with LAN browser)
+(default)        the main menu: play vs bots, multiplayer (join / host), settings
+--console        ask for the server address and name on the console instead
 --skin 0..18     0 = the classic floating eyeball
 --classic        start in the 1974 vector look
 --autoplay       the client plays itself (demo and end-to-end testing)
@@ -171,7 +183,7 @@ server traces the shot itself.
 cargo test
 ```
 
-431 tests:
+438 tests:
 - **Server:** combat, rockets, grenades, lag compensation, pickups, spawns, match flow, bots and movement validation.
 - **Protocol:** round-trips, hostile input, and a fuzz test.
 - **Client core:** prediction, interpolation, the network simulator and the loss meter, the LAN scanner, and the autopilot.

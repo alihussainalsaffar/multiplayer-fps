@@ -1,14 +1,19 @@
-//! Game client: asks for the server address and a username on the console
-//! (or on a graphical launcher with `--gui`), connects, and opens the game.
-//! The game itself lives in `mfps::client`.
+//! Game client. By default it opens on the main menu: play against bots,
+//! join or host a multiplayer game, or change the settings. `--console`
+//! instead asks for the server address and a username on the console, the
+//! way the subject describes. The game itself lives in `mfps::client`.
 
 use std::io::{self, Write as _};
 
 use macroquad::prelude::*;
 
-use mfps::client::menu::{settings_screen_frame, MainChoice, MainMenu, SettingsScreen};
+use mfps::client::display;
+use mfps::client::menu::{
+    settings_screen_frame, MainChoice, MainMenu, MultiplayerChoice, MultiplayerMenu, SettingsScreen, SetupOutcome,
+    SetupScreen,
+};
 use mfps::client::net::{connect, Connection, LinkSim};
-use mfps::client::practice::{LocalServer, PracticeOptions};
+use mfps::client::practice::{Hosting, LocalServer, MatchSetup};
 use mfps::client::session::{self, SessionOptions};
 use mfps::client::settings::{Settings, CHARACTER_SKINS};
 use mfps::hosts::History;
@@ -16,7 +21,8 @@ use mfps::launcher;
 use mfps::protocol::DEFAULT_PORT;
 
 struct Args {
-    gui: bool,
+    /// Log in on the console instead of the menus.
+    console: bool,
     skin: Option<u8>,
     classic: bool,
     autoplay: bool,
@@ -35,8 +41,9 @@ fn main() {
     }
     let mut history = History::load();
 
-    if args.gui {
-        // The launcher draws inside the game window, so it opens straight away.
+    // Autoplay is driven from scripts, which answer the console prompts.
+    if !args.console && !args.autoplay {
+        // The menus draw inside the game window, so it opens straight away.
         let conf = window_conf("maze wars", &settings);
         let options = SessionOptions {
             autoplay: args.autoplay,
@@ -82,7 +89,7 @@ async fn play(connection: Connection, mut settings: Settings, options: SessionOp
 
 fn parse_args() -> Args {
     let mut args = Args {
-        gui: false,
+        console: false,
         skin: None,
         classic: false,
         autoplay: false,
@@ -91,7 +98,9 @@ fn parse_args() -> Args {
     let mut words = std::env::args().skip(1);
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--gui" | "-g" => args.gui = true,
+            // The menus are the default now; --gui is still accepted.
+            "--gui" | "-g" => args.console = false,
+            "--console" | "-c" => args.console = true,
             "--classic" => args.classic = true,
             "--autoplay" => args.autoplay = true,
             "--sim-lag" => args.link.lag_ms = number(words.next(), "--sim-lag", "milliseconds", 0.0, 2000.0) as u32,
@@ -110,9 +119,10 @@ fn parse_args() -> Args {
                 }
             }
             "--help" | "-h" => {
-                println!("usage: client [--gui] [--skin 0..={CHARACTER_SKINS}] [--classic]");
+                println!("usage: client [--console] [--skin 0..={CHARACTER_SKINS}] [--classic] [--autoplay]");
                 println!();
-                println!("  --gui, -g      log in on a graphical screen with saved servers");
+                println!("  (default)      the main menu: play vs bots, multiplayer, settings");
+                println!("  --console, -c  ask for the server address and name on the console instead");
                 println!("  --skin, -s     0 is the classic floating eyeball, 1..{CHARACTER_SKINS} a character");
                 println!("  --classic      draw the world as 1974-style glowing vector lines (F1 in game)");
                 println!("  --autoplay     the client plays itself (a demo; also used for testing)");
@@ -121,7 +131,7 @@ fn parse_args() -> Args {
                 println!("  --sim-loss PCT   drop PCT percent of datagrams each way");
                 println!("  --help, -h     show this message");
                 println!();
-                println!("without --gui the address and name are asked on the console.");
+                println!("F11 switches between windowed and fullscreen at any time.");
                 println!("settings live in {}", Settings::path().display());
                 println!("saved servers live in {}", History::path().display());
                 std::process::exit(0);
@@ -152,6 +162,7 @@ fn window_conf(title: &str, settings: &Settings) -> Conf {
         window_width: 1280,
         window_height: 720,
         window_resizable: true,
+        fullscreen: settings.fullscreen,
         platform: macroquad::miniquad::conf::Platform {
             // With vsync the monitor paces the frames; without it the game's
             // own frame cap does (see client::frame).
@@ -219,13 +230,14 @@ fn console_login(history: &mut History) -> (String, String) {
     (address, name)
 }
 
-/// The `--gui` path: a main menu, then the game. Disconnecting (or a failed
-/// connection) comes back to the menu instead of ending the program.
+/// The menus, then the game. Leaving a match (or a failed connection) comes
+/// back to the menus instead of ending the program.
 async fn gui_session(mut history: History, mut settings: Settings, options: SessionOptions) {
     let mut main_menu = MainMenu::new();
     let mut settings_screen = SettingsScreen::new();
     loop {
         let choice = loop {
+            display::handle_toggle_key(&mut settings);
             if let Some(choice) = main_menu.frame(get_time() as f32) {
                 break choice;
             }
@@ -237,36 +249,86 @@ async fn gui_session(mut history: History, mut settings: Settings, options: Sess
         match choice {
             MainChoice::Quit => std::process::exit(0),
             MainChoice::Settings => loop {
+                display::handle_toggle_key(&mut settings);
                 if settings_screen_frame(&mut settings, &mut settings_screen) {
                     next_frame().await;
                     break;
                 }
                 next_frame().await;
             },
-            MainChoice::Online => {
-                let Some(launch) = launcher::run(&mut history).await else {
-                    continue;
-                };
-                settings.name.clone_from(&launch.name);
-                settings.save();
-                join(&launch.address, &mut settings, options).await;
+            MainChoice::PlayBots => {
+                if let Some(setup) = set_up_match(&mut settings, Hosting::Private).await {
+                    play_local(&setup, Hosting::Private, &mut settings, options).await;
+                }
             }
-            MainChoice::Practice => {
-                status_frame("starting a practice server ...").await;
-                let practice = PracticeOptions::default();
-                match LocalServer::start(&practice) {
-                    Ok(mut server) => {
-                        if settings.name.is_empty() {
-                            settings.name = "player".into();
-                        }
-                        let address = server.address.clone();
-                        join(&address, &mut settings, options).await;
-                        server.stop();
+            MainChoice::Multiplayer => {
+                let mut menu = MultiplayerMenu::new();
+                let choice = loop {
+                    display::handle_toggle_key(&mut settings);
+                    if let Some(choice) = menu.frame(get_time() as f32) {
+                        break choice;
                     }
-                    Err(error) => message_screen("cannot start a practice game", &error).await,
+                    next_frame().await;
+                };
+                next_frame().await;
+                match choice {
+                    MultiplayerChoice::Back => {}
+                    MultiplayerChoice::Join => {
+                        let Some(launch) = launcher::run(&mut history).await else {
+                            continue;
+                        };
+                        settings.name.clone_from(&launch.name);
+                        settings.save();
+                        join(&launch.address, &mut settings, options).await;
+                    }
+                    MultiplayerChoice::Host => {
+                        if let Some(setup) = set_up_match(&mut settings, Hosting::Public).await {
+                            play_local(&setup, Hosting::Public, &mut settings, options).await;
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+/// The match setup screen until the player starts (Some) or backs out.
+async fn set_up_match(settings: &mut Settings, hosting: Hosting) -> Option<MatchSetup> {
+    let mut screen = SetupScreen::new(settings, hosting);
+    loop {
+        display::handle_toggle_key(settings);
+        match screen.frame(settings) {
+            Some(SetupOutcome::Start(setup)) => {
+                next_frame().await;
+                return Some(setup);
+            }
+            Some(SetupOutcome::Back) => {
+                next_frame().await;
+                return None;
+            }
+            None => next_frame().await,
+        }
+    }
+}
+
+/// Start a server on this machine for the match, play it, and stop the
+/// server when the player leaves.
+async fn play_local(setup: &MatchSetup, hosting: Hosting, settings: &mut Settings, options: SessionOptions) {
+    status_frame(match hosting {
+        Hosting::Private => "starting the match ...",
+        Hosting::Public => "starting your server ...",
+    })
+    .await;
+    match LocalServer::start(setup, hosting) {
+        Ok(mut server) => {
+            if let Some(public) = &server.public_address {
+                println!("hosting: others join at {public}");
+            }
+            let address = server.address.clone();
+            join(&address, settings, options).await;
+            server.stop();
+        }
+        Err(error) => message_screen("cannot start the match", &error).await,
     }
 }
 
