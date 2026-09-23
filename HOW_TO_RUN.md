@@ -28,6 +28,9 @@ is the one with the smooth frame rate.
 
 ## 3. The main menu (quickest)
 
+On Windows, double-click **`Play Maze Wars.bat`** in the project folder. It
+builds the game the first time and then opens it. Or from a terminal:
+
 ```bash
 cargo run --release --bin client
 ```
