@@ -15,6 +15,14 @@ pub const BODY_TOP: f32 = 0.60;
 /// ...with a sphere for a head on top. Hitting the sphere is a headshot.
 pub const HEAD_CENTER: f32 = 0.69;
 pub const HEAD_RADIUS: f32 = 0.12;
+/// Lying prone the body is a flat box along the facing instead: from the
+/// shoulders this far ahead of the player's (x, y)...
+pub const PRONE_BODY_FRONT: f32 = 0.15;
+/// ...back to the feet this far behind it...
+pub const PRONE_BODY_BACK: f32 = 0.45;
+/// ...this wide either side, and `Stance::Prone.body_top()` high. It is only
+/// ever hit-tested: it never blocks movement, so it may poke into a wall.
+pub const PRONE_HALF_WIDTH: f32 = 0.2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {
@@ -33,10 +41,13 @@ pub struct Target {
     pub stance: Stance,
     /// Feet above the floor, mid-jump.
     pub lift: f32,
+    /// Facing, radians: `(cos yaw, sin yaw)` in the maze plane. A leaning or
+    /// lying body is laid out along it.
+    pub yaw: f32,
 }
 
 impl Target {
-    /// Someone standing on the floor at (x, y).
+    /// Someone standing on the floor at (x, y), facing +x.
     pub fn standing(id: u32, x: f32, y: f32) -> Target {
         Target {
             id,
@@ -44,6 +55,7 @@ impl Target {
             y,
             stance: Stance::Stand,
             lift: 0.0,
+            yaw: 0.0,
         }
     }
 }
@@ -161,11 +173,12 @@ pub fn clear_line(maze: &Maze, from: Vec2, to: Vec2) -> bool {
 
 /// Nearest intersection of a ray with a standing player's hitbox, if any.
 pub fn ray_player(origin: Vec3, dir: Vec3, x: f32, y: f32) -> Option<(f32, Zone)> {
-    ray_player_posed(origin, dir, x, y, 0.0, Stance::Stand)
+    ray_target(origin, dir, &Target::standing(0, x, y))
 }
 
 /// The same for a player in any stance, with their feet `lift` above the
-/// floor (mid-jump). A crouching or prone player really is a smaller target.
+/// floor (mid-jump), facing +x. Prefer [`ray_target`], which knows the
+/// facing: a crouching or prone head is out in front of the body.
 pub fn ray_player_posed(
     origin: Vec3,
     dir: Vec3,
@@ -174,17 +187,37 @@ pub fn ray_player_posed(
     lift: f32,
     stance: Stance,
 ) -> Option<(f32, Zone)> {
-    // Shift the ray down by the lift instead of moving the cylinder up: the
-    // cylinder test assumes it stands on y = 0.
-    let origin = origin - Vec3::Y * lift;
-    // Lying down the body is flatter and wider.
-    let radius = if stance == Stance::Prone {
-        BODY_RADIUS * 1.2
-    } else {
-        BODY_RADIUS
+    let target = Target {
+        stance,
+        lift,
+        ..Target::standing(0, x, y)
     };
-    let body = ray_cylinder(origin, dir, vec2(x, y), radius, stance.body_top());
-    let head = ray_sphere(origin, dir, vec3(x, stance.head_center(), y), HEAD_RADIUS);
+    ray_target(origin, dir, &target)
+}
+
+/// Nearest intersection of a ray with a player's hitbox in their pose, as
+/// drawn: the head sphere sits `head_forward()` ahead along the facing, and
+/// a prone body is a flat box lying along it. A crouching or prone player
+/// really is a smaller target.
+pub fn ray_target(origin: Vec3, dir: Vec3, target: &Target) -> Option<(f32, Zone)> {
+    let stance = target.stance;
+    // Shift the ray down by the lift instead of moving the body up: the
+    // shapes below stand on y = 0.
+    let origin = origin - Vec3::Y * target.lift;
+    let centre = vec2(target.x, target.y);
+    let (sin, cos) = target.yaw.sin_cos();
+    let body = if stance == Stance::Prone {
+        ray_prone_body(origin, dir, centre, (cos, sin))
+    } else {
+        ray_cylinder(origin, dir, centre, BODY_RADIUS, stance.body_top())
+    };
+    let ahead = stance.head_forward();
+    let head_at = vec3(
+        target.x + cos * ahead,
+        stance.head_center(),
+        target.y + sin * ahead,
+    );
+    let head = ray_sphere(origin, dir, head_at, HEAD_RADIUS);
     match (body, head) {
         (Some(b), Some(h)) if h < b => Some((h, Zone::Head)),
         (Some(b), _) => Some((b, Zone::Body)),
@@ -210,7 +243,7 @@ pub fn trace(
         .iter()
         .filter(|t| t.id != shooter)
         .filter_map(|t| {
-            ray_player_posed(origin, dir, t.x, t.y, t.lift, t.stance)
+            ray_target(origin, dir, t)
                 .filter(|&(distance, _)| distance <= wall)
                 .map(|(distance, zone)| Hit {
                     id: t.id,
@@ -270,6 +303,37 @@ fn ray_cylinder(origin: Vec3, dir: Vec3, center: Vec2, radius: f32, top: f32) ->
         }
     }
     best
+}
+
+/// Ray against a prone body: a box on the floor, `facing` (a unit vector in
+/// the maze plane) running from the feet to the shoulders. The ray is turned
+/// into the box's own frame, where it is a plain slab test.
+fn ray_prone_body(origin: Vec3, dir: Vec3, centre: Vec2, (cos, sin): (f32, f32)) -> Option<f32> {
+    // Along the facing, up, and across it.
+    let local = |x: f32, y: f32, z: f32| vec3(x * cos + z * sin, y, z * cos - x * sin);
+    let o = local(origin.x - centre.x, origin.y, origin.z - centre.y);
+    let d = local(dir.x, dir.y, dir.z);
+    let low = vec3(-PRONE_BODY_BACK, 0.0, -PRONE_HALF_WIDTH);
+    let high = vec3(PRONE_BODY_FRONT, Stance::Prone.body_top(), PRONE_HALF_WIDTH);
+
+    let (mut near, mut far) = (f32::NEG_INFINITY, f32::INFINITY);
+    for axis in 0..3 {
+        if d[axis].abs() < 1e-9 {
+            if o[axis] < low[axis] || o[axis] > high[axis] {
+                return None;
+            }
+            continue;
+        }
+        let a = (low[axis] - o[axis]) / d[axis];
+        let b = (high[axis] - o[axis]) / d[axis];
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    if near > far || far <= 1e-4 {
+        return None;
+    }
+    // From inside (a shooter lying on someone), the way out counts.
+    Some(if near > 1e-4 { near } else { far })
 }
 
 fn ray_sphere(origin: Vec3, dir: Vec3, center: Vec3, radius: f32) -> Option<f32> {
@@ -370,6 +434,102 @@ mod tests {
         let dir = aim_dir(0.0, 0.0);
         assert!(ray_player_posed(from, dir, 3.5, 1.5, 0.0, Stance::Stand).is_none());
         assert!(ray_player_posed(from, dir, 3.5, 1.5, 0.3, Stance::Stand).is_some());
+    }
+
+    /// Someone at (5.5, 1.5) facing +y (towards larger maze y), in `stance`.
+    fn facing_south(stance: Stance) -> Target {
+        Target {
+            stance,
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..Target::standing(2, 5.5, 1.5)
+        }
+    }
+
+    /// A level ray along +x at maze y = `y` and `height`.
+    fn across(y: f32, height: f32) -> (Vec3, Vec3) {
+        (vec3(1.5, height, y), aim_dir(0.0, 0.0))
+    }
+
+    #[test]
+    fn a_shot_at_the_drawn_prone_head_out_in_front_is_a_headshot() {
+        let prone = facing_south(Stance::Prone);
+        let ahead = 1.5 + Stance::Prone.head_forward();
+        let (from, dir) = across(ahead, Stance::Prone.head_center());
+        let (distance, zone) = ray_target(from, dir, &prone).expect("hit the head");
+        assert_eq!(zone, Zone::Head);
+        assert!((distance - (4.0 - HEAD_RADIUS)).abs() < 0.01, "{distance}");
+
+        // The same height over the spot the player stands on is not the head
+        // any more: it is above the flat body, so it is no hit at all.
+        let (from, dir) = across(1.5, Stance::Prone.head_center());
+        assert_ne!(ray_target(from, dir, &prone).map(|h| h.1), Some(Zone::Head));
+    }
+
+    #[test]
+    fn a_shot_along_the_legs_behind_the_spot_hits_a_prone_body() {
+        let prone = facing_south(Stance::Prone);
+        let (from, dir) = across(1.5 - 0.35, 0.08);
+        let (distance, zone) = ray_target(from, dir, &prone).expect("hit the legs");
+        assert_eq!(zone, Zone::Body);
+        assert!(
+            (distance - (4.0 - PRONE_HALF_WIDTH)).abs() < 0.01,
+            "{distance}"
+        );
+        // Past the feet, or over the back, it misses.
+        let (from, dir) = across(1.5 - PRONE_BODY_BACK - 0.05, 0.08);
+        assert!(ray_target(from, dir, &prone).is_none());
+        let (from, dir) = across(1.5 - 0.35, Stance::Prone.body_top() + 0.02);
+        assert!(ray_target(from, dir, &prone).is_none());
+        // A standing player's round body is nowhere near that line.
+        let (from, dir) = across(1.5 - 0.35, 0.08);
+        assert!(ray_target(from, dir, &facing_south(Stance::Stand)).is_none());
+    }
+
+    #[test]
+    fn the_prone_body_turns_with_the_facing() {
+        // Facing +x, the legs lie back towards the shooter at x < 5.5: a ray
+        // down the length of the body meets the feet first.
+        let prone = Target {
+            stance: Stance::Prone,
+            ..Target::standing(2, 5.5, 1.5)
+        };
+        let (from, dir) = across(1.5, 0.08);
+        let (distance, zone) = ray_target(from, dir, &prone).unwrap();
+        assert_eq!(zone, Zone::Body);
+        assert!(
+            (distance - (4.0 - PRONE_BODY_BACK)).abs() < 0.01,
+            "{distance}"
+        );
+        // Turned the other way round, the shoulders are nearest.
+        let turned = Target {
+            yaw: std::f32::consts::PI,
+            ..prone
+        };
+        let (distance, _) = ray_target(from, dir, &turned).unwrap();
+        assert!(
+            (distance - (4.0 - PRONE_BODY_FRONT)).abs() < 0.01,
+            "{distance}"
+        );
+    }
+
+    #[test]
+    fn a_crouched_head_is_hit_where_the_lean_puts_it() {
+        let crouched = facing_south(Stance::Crouch);
+        let ahead = 1.5 + Stance::Crouch.head_forward();
+        let height = Stance::Crouch.head_center();
+        let (from, dir) = across(ahead, height);
+        assert_eq!(ray_target(from, dir, &crouched).unwrap().1, Zone::Head);
+        // Grazing the far side of the leaned head: inside it, though it
+        // would pass beside a head right over the spot.
+        let graze = ahead + HEAD_RADIUS - 0.02;
+        assert!(graze - 1.5 > HEAD_RADIUS);
+        let (from, dir) = across(graze, height);
+        assert_eq!(ray_target(from, dir, &crouched).unwrap().1, Zone::Head);
+        let (from, dir) = across(1.5 - HEAD_RADIUS - 0.01, height);
+        assert!(
+            ray_target(from, dir, &crouched).is_none(),
+            "the head leaned away"
+        );
     }
 
     #[test]

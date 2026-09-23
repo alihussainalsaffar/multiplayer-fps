@@ -2,7 +2,7 @@
 
 use macroquad::math::{vec2, vec3, Vec3};
 
-use crate::game::trace::{clear_line, ray_player_posed, wall_distance, HEAD_RADIUS};
+use crate::game::trace::{clear_line, ray_target, wall_distance, HEAD_RADIUS};
 use crate::game::weapons::{aim_dir, splash_damage};
 use crate::game::Weapon;
 use crate::protocol::{Event, ProjectileKind, RocketSnap};
@@ -118,10 +118,7 @@ impl World {
             .players
             .values()
             .filter(|p| p.alive && !(owner_immune && p.id == rocket.owner))
-            .filter_map(|p| {
-                ray_player_posed(rocket.pos, rocket.dir, p.x, p.y, p.lift, p.stance)
-                    .map(|(t, _)| (p.id, t))
-            })
+            .filter_map(|p| ray_target(rocket.pos, rocket.dir, &p.target()).map(|(t, _)| (p.id, t)))
             .filter(|&(_, t)| t <= wall)
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((id, t)) = body {

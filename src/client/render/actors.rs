@@ -180,7 +180,7 @@ pub fn players(
             .map(|f| f.weapon);
         let protected = alive && r.snap.flags & FLAG_PROTECTED != 0;
         if view.classic {
-            classic_eye(b, view, lib, r, r.snap.lift.max(0.0) - sink, wire_eye);
+            classic_eye(b, view, lib, r, r.anim.lift.max(0.0) - sink, wire_eye);
             continue;
         }
         let tint = team_tint(state, r.snap.team);
@@ -188,7 +188,9 @@ pub fn players(
 
         // Grounding: a soft contact shadow (fainter under a floating eye,
         // gone as a body sinks), and in team games a ring in team colour.
-        let lift = r.snap.lift.max(0.0);
+        // The rig lifts a jumping body itself (`AnimState::lift`); only the
+        // eyeball, which has no rig, is raised here.
+        let lift = r.anim.lift.max(0.0);
         let feet = vec3(r.x, 0.004, r.y);
         let (shadow, strength) = if skin.is_some() {
             (0.3, 0.45)
@@ -220,8 +222,8 @@ pub fn players(
                 rgba([c[0], c[1], c[2], 0.55]),
             );
         }
-        // Bodies are lifted by a jump; crouch and prone come in the pose.
-        let body = heading(r.x, lift - sink, r.y, r.yaw);
+        // Jump, crouch and prone all come in the pose.
+        let body = heading(r.x, -sink, r.y, r.yaw);
         let gun_frame = match skin {
             Some(skin) => {
                 let (nv, ni) = rig_size(&skin.rig);
@@ -258,10 +260,14 @@ pub fn players(
 
 /// The classic Maze Wars look for a player: a textured eyeball, turned to
 /// where they are looking. Returns the frame their gun floats in.
-/// How high an eyeball floats for a stance: it ducks with its player, but
-/// never into the floor.
-fn eye_hover(stance: Stance) -> f32 {
-    (EYE_HOVER * stance.eye_height() / EYE_HEIGHT).max(EYE_RADIUS + 0.02)
+/// How high an eyeball floats: it ducks with its player's crouch and prone
+/// blends (eased by the client, so it glides), but never into the floor.
+fn eye_hover(anim: &crate::rig::AnimState) -> f32 {
+    let ratio = |stance: Stance| stance.eye_height() / EYE_HEIGHT - 1.0;
+    let scale = 1.0
+        + ratio(Stance::Crouch) * anim.crouch.clamp(0.0, 1.0)
+        + ratio(Stance::Prone) * anim.prone.clamp(0.0, 1.0);
+    (EYE_HOVER * scale).max(EYE_RADIUS + 0.02)
 }
 
 /// `rise` lifts it (a jump) or, negative, sinks it (a body going away).
@@ -277,7 +283,7 @@ fn eyeball(
     let death = r.anim.death.clamp(0.0, 1.0);
     let bob = (time * 2.1 + r.snap.id as f32).sin() * 0.02 * (1.0 - death);
     // Dying, it drops to the floor and rolls over.
-    let hover = eye_hover(r.snap.stance);
+    let hover = eye_hover(&r.anim);
     let height = hover + bob - (hover - EYE_RADIUS) * death * death + rise;
     let facing = heading(r.x, height, r.y, r.yaw);
     let pitch = r.pitch * (1.0 - death) - death * 1.2;
@@ -301,7 +307,7 @@ fn classic_eye(
     wire: &[(Vec3, Vec3)],
 ) {
     let death = r.anim.death.clamp(0.0, 1.0);
-    let hover = eye_hover(r.snap.stance);
+    let hover = eye_hover(&r.anim);
     let height = hover - (hover - EYE_RADIUS) * death * death + rise;
     let world = heading(r.x, height, r.y, r.yaw)
         * Mat4::from_rotation_x(r.pitch * (1.0 - death))

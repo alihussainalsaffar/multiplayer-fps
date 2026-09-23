@@ -187,6 +187,7 @@ impl Player {
             y: self.y,
             stance: self.stance,
             lift: self.lift,
+            yaw: self.yaw,
         }
     }
 

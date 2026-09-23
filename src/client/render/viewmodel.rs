@@ -271,6 +271,7 @@ pub fn angle_delta(to: f32, from: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::game::weapons::ALL_WEAPONS;
+    use std::f32::consts::FRAC_PI_2;
 
     fn poses() -> Vec<LocalPlayer> {
         let mut out = Vec::new();
@@ -278,7 +279,7 @@ mod tests {
             for recoil in [0.0, 0.5, 1.0] {
                 for reload in [None, Some(0.1), Some(0.5), Some(0.62), Some(0.9)] {
                     for raise in [None, Some(0.0), Some(0.5)] {
-                        for phase in [0.0, 1.57, 3.14, 4.71] {
+                        for phase in [0.0, FRAC_PI_2, PI, 3.0 * FRAC_PI_2] {
                             for (stance, throw, vertical) in [
                                 (Stance::Stand, 10.0, 0.0),
                                 (Stance::Crouch, 0.2, 3.0),

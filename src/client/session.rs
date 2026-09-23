@@ -11,6 +11,7 @@ use std::time::Instant;
 use macroquad::math::{vec2, vec3};
 use macroquad::prelude::*;
 
+use super::announcer::{outcome, Announcer, Outcome};
 use super::audio::Audio;
 use super::autopilot::Autopilot;
 use super::effects::Effects;
@@ -25,7 +26,7 @@ use super::render::Renderer;
 use super::settings::Settings;
 use super::state::{ClientState, FxEvent};
 use super::stats::Stats;
-use crate::game::{GameMode, MatchPhase, Team};
+use crate::game::MatchPhase;
 use crate::protocol::{ClientMessage, Event, Snapshot};
 
 /// If our predicted position and the server's disagree by more than this for
@@ -75,6 +76,7 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
     let mut effects = Effects::new();
     let mut hud = Hud::load().await;
     let mut audio = Audio::load().await;
+    let mut announcer = Announcer::load().await;
     let mut pacer = FramePacer::new(if settings.vsync { 0 } else { settings.fps_cap });
     let clock = Instant::now();
     let mut positioned = false;
@@ -160,15 +162,19 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
             }
             stats.handle(event, &state);
             if matches!(event, FxEvent::PhaseChanged { phase: MatchPhase::Ended }) {
-                stats.save_match(won(&state));
+                stats.save_match(outcome(&state) == Outcome::Win);
             }
             effects.handle(event, &state);
             hud.handle(event, &state);
             audio.handle(event, &state, settings);
         }
-        for medal in stats.take_medals() {
+        let medals = stats.take_medals();
+        announcer.medals(&medals);
+        for medal in medals {
             hud.medal(medal);
         }
+        announcer.follow_match(&state);
+        announcer.update(dt, settings);
         if state.phase == MatchPhase::Ended {
             hud.set_stats(MatchSummary::from_tally(&stats.this_match));
         }
@@ -320,21 +326,4 @@ fn correct_drift(state: &mut ClientState, drifting_for: &mut f32, dt: f32) {
     } else {
         *drifting_for = 0.0;
     }
-}
-
-/// Did this player win the match that just ended? Top of the frag table in
-/// free-for-all (a tie counts), the higher team score in team play.
-fn won(state: &ClientState) -> bool {
-    let Some(me) = state.my_snap.as_ref() else {
-        return false;
-    };
-    if state.mode == GameMode::TeamDeathmatch {
-        let (red, blue) = state.team_score;
-        return match me.team {
-            Team::Red => red > blue,
-            Team::Blue => blue > red,
-            Team::None => false,
-        };
-    }
-    state.scoreboard.iter().all(|p| p.frags <= me.frags)
 }

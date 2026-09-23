@@ -421,3 +421,41 @@ fn shots_leave_from_the_shooters_real_eye() {
         t += 1.0;
     }
 }
+
+#[test]
+fn a_prone_head_is_hit_out_in_front_where_it_is_drawn() {
+    use crate::game::Stance;
+    let (mut w, shooter, target, now) = duel();
+    // Lying across the line of fire, facing +y: the head is 0.22 m to the
+    // side of the spot the player occupies.
+    {
+        let p = w.players.get_mut(&target).unwrap();
+        p.stance = Stance::Prone;
+        p.yaw = std::f32::consts::FRAC_PI_2;
+    }
+    let (x, y) = (w.players[&target].x, w.players[&target].y);
+    let head = (x, y + Stance::Prone.head_forward());
+    let (yaw, pitch) = aim(&w, shooter, head, Stance::Prone.head_center());
+    let from = address_of(&w, shooter);
+    w.handle(
+        from,
+        ClientMessage::Fire {
+            yaw,
+            pitch,
+            view_ms: 0,
+        },
+        now,
+    );
+    assert_eq!(
+        hits(&events(&mut w, now)),
+        [(
+            shooter,
+            target,
+            {
+                let spec = Weapon::Pistol.spec();
+                (spec.damage as f32 * spec.headshot_multiplier).round() as i32
+            },
+            true
+        )]
+    );
+}

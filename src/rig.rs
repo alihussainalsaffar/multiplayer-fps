@@ -1585,7 +1585,9 @@ mod tests {
         assert!(step < 0.04 * rig.height, "prone 0.49 -> 0.51 moves {step}");
         // And all the way along each blend (including crouch into prone, as
         // the client eases one out while the other comes in), no step jumps.
-        let paths: [fn(f32) -> (f32, f32, f32); 4] = [
+        // (crouch, prone, lift) along a blend parameter 0..1.
+        type Path = fn(f32) -> (f32, f32, f32);
+        let paths: [Path; 4] = [
             |t| (t, 0.0, 0.0),
             |t| (0.0, t, 0.0),
             |t| (1.0 - t, t, 0.0),

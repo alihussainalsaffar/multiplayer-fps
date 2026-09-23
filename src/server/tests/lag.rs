@@ -179,3 +179,20 @@ fn history_keeps_about_a_second() {
         targets[0].x
     );
 }
+
+#[test]
+fn history_turns_the_short_way_round() {
+    let mut history = History::new();
+    let facing = |yaw: f32| crate::game::trace::Target {
+        yaw,
+        ..crate::game::trace::Target::standing(7, 2.0, 1.5)
+    };
+    history.record(1.0, [facing(3.0)].into_iter());
+    history.record(1.1, [facing(-3.0)].into_iter());
+    history.record(1.2, [facing(-3.0)].into_iter());
+    let mut targets = vec![facing(0.0)];
+    history.rewind(1.05, &mut targets);
+    // Half way from 3.0 to -3.0 across PI, not back through 0.
+    let yaw = targets[0].yaw.rem_euclid(std::f32::consts::TAU);
+    assert!((yaw - std::f32::consts::PI).abs() < 1e-3, "{yaw}");
+}

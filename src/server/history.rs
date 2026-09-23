@@ -25,6 +25,7 @@ const NOBODY: Target = Target {
     y: 0.0,
     stance: Stance::Stand,
     lift: 0.0,
+    yaw: 0.0,
 };
 
 /// Every living player's pose at the end of one tick.
@@ -39,6 +40,12 @@ impl Frame {
     fn pose(&self, id: u32) -> Option<&Target> {
         self.poses[..self.len].iter().find(|p| p.id == id)
     }
+}
+
+/// An angle brought into -PI..PI.
+fn wrap_angle(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
 }
 
 pub(crate) struct History {
@@ -122,6 +129,8 @@ impl History {
                     x: a.x + (b.x - a.x) * share,
                     y: a.y + (b.y - a.y) * share,
                     lift: a.lift + (b.lift - a.lift) * share,
+                    // The short way round: from 3.1 to -3.1 is a small turn.
+                    yaw: a.yaw + wrap_angle(b.yaw - a.yaw) * share,
                     stance: if share < 0.5 { a.stance } else { b.stance },
                 },
                 (Some(only), None) | (None, Some(only)) => *only,

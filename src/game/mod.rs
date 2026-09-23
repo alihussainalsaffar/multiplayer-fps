@@ -200,6 +200,17 @@ impl Stance {
         }
     }
 
+    /// How far ahead of the player's (x, y), along their facing, the head
+    /// is drawn: a crouch leans the back forward, and lying prone puts the
+    /// head out in front of the spot the player stands on.
+    pub fn head_forward(self) -> f32 {
+        match self {
+            Stance::Stand => 0.0,
+            Stance::Crouch => 0.06,
+            Stance::Prone => 0.22,
+        }
+    }
+
     /// Centre of the head sphere above the feet.
     pub fn head_center(self) -> f32 {
         match self {
@@ -266,6 +277,9 @@ mod tests {
             assert!(stance.head_center() > stance.body_top());
         }
         assert!(!Stance::Prone.can_jump() && Stance::Crouch.can_jump());
+        // The lower the stance, the further the head is out in front.
+        assert_eq!(Stance::Stand.head_forward(), 0.0);
+        assert!(Stance::Crouch.head_forward() < Stance::Prone.head_forward());
     }
 
     #[test]
@@ -273,7 +287,10 @@ mod tests {
         let apex = JUMP_VELOCITY * JUMP_VELOCITY / (2.0 * GRAVITY);
         assert!((apex - MAX_JUMP_HEIGHT).abs() < 0.01, "{apex}");
         let top_of_head = MAX_JUMP_HEIGHT + trace::HEAD_CENTER + trace::HEAD_RADIUS;
-        assert!(top_of_head < WALL_HEIGHT, "a jumping head at {top_of_head} hits the ceiling");
+        assert!(
+            top_of_head < WALL_HEIGHT,
+            "a jumping head at {top_of_head} hits the ceiling"
+        );
     }
 
     #[test]

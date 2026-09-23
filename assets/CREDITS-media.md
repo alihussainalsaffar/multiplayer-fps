@@ -7,9 +7,14 @@ This file covers everything under `assets/textures/`, `assets/sounds/`,
 listed here.
 
 Every file below is **CC0 1.0 Universal (public domain dedication)**
-(https://creativecommons.org/publicdomain/zero/1.0/), except three gunshot
-sounds (`sounds/pistol.wav`, `sounds/smg.wav` and `sounds/shotgun.wav`),
-which are **CC-BY 3.0**. Their attribution is required and is given below.
+(https://creativecommons.org/publicdomain/zero/1.0/), except:
+
+- three gunshot sounds (`sounds/pistol.wav`, `sounds/smg.wav` and
+  `sounds/shotgun.wav`) and the kill-streak announcer lines in
+  `sounds/announcer/` (section 5), which are **CC-BY 3.0**: their
+  attribution is required and is given below;
+- the two fonts, which are under the **SIL Open Font License 1.1**
+  (section 4).
 For the CC0 files attribution is optional, but we credit the authors anyway. Each licence was checked
 against the pack's own `License.txt` (Kenney) or the source page's licence
 field (ambientCG, OpenGameArt).
@@ -163,3 +168,71 @@ to the fonts as `OFL-ChakraPetch.txt` and `OFL-Rajdhani.txt`.
 
 These replaced the Kenney Future fonts used earlier, whose K and X were hard
 to tell from H at HUD sizes ("TRIPLE HILL").
+
+---
+
+## 5. Announcer voice lines: `assets/sounds/announcer/*.wav`
+
+Two sources. Match-flow lines come from one Kenney speaker, and all kill and
+streak lines come from one Arkhados speaker, so each group of lines uses a
+single voice.
+
+### 5a. Kenney "Voiceover Pack: Fighter" (CC0)
+
+- Download: https://kenney.nl/media/pages/assets/voiceover-pack-fighter/6ceb77c6f1-1677589837/kenney_voiceover-pack-fighter.zip
+- Source page: https://kenney.nl/assets/voiceover-pack-fighter
+- Author: Kenney Vleugels (www.kenney.nl). The pack does not name the voice actor.
+- Licence: **CC0 1.0** (https://creativecommons.org/publicdomain/zero/1.0/), confirmed
+  in the zip's `License.txt`: "License (Creative Commons Zero, CC0)".
+
+| File | Source file in pack (`Audio/`) | Line spoken | Changes |
+|---|---|---|---|
+| `prepare.wav` | `prepare_yourself.ogg` | "Prepare yourself" | common processing (below) |
+| `fight.wav` | `fight.ogg` | "Fight!" | common processing |
+| `one.wav` | `1.ogg` | "One" | common processing |
+| `two.wav` | `2.ogg` | "Two" | common processing |
+| `three.wav` | `3.ogg` | "Three" | common processing |
+| `match_over.wav` | `game_over.ogg` | "Game over" | common processing |
+| `you_win.wav` | `you_win.ogg` | "You win" | common processing |
+| `you_lose.wav` | `you_lose.ogg` | "You lose" | common processing |
+| `final_round.wav` | `final_round.ogg` | "Final round" | common processing |
+| `tied.wav` | `it's_a_tie.ogg` | "It's a tie" | common processing |
+| `round.wav` | `round_2.ogg` | "Round" (the first word of "Round two") | The pack has no plain "Round" line. We cut at 0.650 s, in the silent gap between the words (about -40 dBFS), with a 35 ms fade-out, which removes "two". Then common processing. |
+
+### 5b. OpenGameArt "Announcer kill sounds" (CC-BY 3.0, attribution required)
+
+- Download: https://opengameart.org/sites/default/files/announcer.7z
+- Source page: https://opengameart.org/content/announcer-kill-sounds
+- Author: TripleSnail. The page's copyright notice says "Recorded by Antti Saari, Edited by
+  TripleSnail". These are the announcer sounds from the game Arkhados.
+- Licence: **CC-BY 3.0** (https://creativecommons.org/licenses/by/3.0/), from the licence
+  field on the source page.
+- Required attribution: "Announcer kill sounds" by TripleSnail, recorded by
+  Antti Saari (https://opengameart.org/content/announcer-kill-sounds), CC-BY 3.0.
+  Modified: converted to mono, trimmed and loudness-adjusted.
+
+| File | Source file in archive | Line spoken | Changes |
+|---|---|---|---|
+| `first_blood.wav` | `FirstBlood.wav` | "First blood" | stereo to mono, then common processing |
+| `double_kill.wav` | `DoubleKill.wav` | "Double kill" | stereo to mono, then common processing |
+| `triple_kill.wav` | `TripleKill.wav` | "Triple kill" | stereo to mono, then common processing |
+| `multi_kill.wav` | `MegaKill.wav` | "Mega kill" (stands in for "Multi kill", to keep the streak voice consistent) | stereo to mono, then common processing |
+| `killing_spree.wav` | `KillingSpree.wav` | "Killing spree" | stereo to mono, then common processing |
+| `rampage.wav` | `Rampage.wav` | "Rampage" | stereo to mono, then common processing |
+| `unstoppable.wav` | `Dominating.wav` | "Dominating" (stands in for "Unstoppable"; no CC0 or CC-BY "Unstoppable" line was found) | stereo to mono, then common processing |
+| `godlike.wav` | `Godlike.wav` | "Godlike" | stereo to mono, then common processing |
+| `humiliation.wav` | `Ownage.wav` | "Ownage" (stands in for "Humiliation") | stereo to mono, then common processing |
+
+The archive's `Carnage`, `Massacre` and `Mayhem` lines are not used.
+
+### Common processing (every file)
+
+Done with ffmpeg:
+1. Decode, downmix to mono (the Arkhados files are dual-mono stereo, averaged
+   L+R), and resample to 44100 Hz.
+2. Trim leading and trailing silence with `silenceremove` at a -45 dB threshold,
+   then add a 5 ms fade-in and a 20 ms fade-out.
+3. Loudness-match. Apply gain so the maximum momentary (400 ms) EBU R128 loudness is
+   about -12.5 LUFS, with at most 5 dB of peak limiting. Then
+   `alimiter` with a -2 dBFS ceiling (attack 3 ms, release 60 ms).
+4. Write 16-bit PCM WAV, mono, 44100 Hz.

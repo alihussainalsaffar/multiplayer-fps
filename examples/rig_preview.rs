@@ -367,8 +367,8 @@ async fn run() {
         // Top: side view, long lens so heights compare across the row.
         let half = (w as f32) / (h as f32 * 0.5);
         let side = Camera3D {
-            position: vec3(middle, 0.35, 14.0 * back),
-            target: vec3(middle, 0.35, 0.0),
+            position: vec3(middle, 0.5, 12.6 * back),
+            target: vec3(middle, 0.5, 0.0),
             up: Vec3::Y,
             fovy: 0.2,
             aspect: Some(half),
@@ -394,7 +394,7 @@ async fn run() {
         // Labels over each character in the side view.
         let to_screen = side.matrix();
         for (i, pose) in poses().iter().enumerate() {
-            let ndc = to_screen.project_point3(placed(i).transform_point3(vec3(0.0, 0.95, 0.0)));
+            let ndc = to_screen.project_point3(placed(i).transform_point3(vec3(0.0, 1.22, 0.0)));
             let x = (ndc.x + 1.0) * 0.5 * w as f32;
             let y = (1.0 - ndc.y) * 0.5 * h as f32 * 0.5;
             let size = measure_text(pose.label, None, 20, 1.0);

@@ -267,7 +267,7 @@ fn wav_ok(bytes: &[u8]) -> bool {
 /// Decode without ever panicking. On desktop macroquad's loader finishes in
 /// its first poll (only wasm waits a frame), so it is polled once, inside
 /// `catch_unwind`, rather than awaited.
-fn decode(bytes: &[u8]) -> Option<Sound> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<Sound> {
     if !looks_decodable(bytes) {
         return None;
     }

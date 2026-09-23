@@ -7,8 +7,8 @@
 
 use macroquad::math::{vec3, Vec3};
 
-use crate::game::trace::{ray_player_posed, wall_distance};
-use crate::game::{Stance, WALL_HEIGHT};
+use crate::game::trace::{ray_target, wall_distance, Target};
+use crate::game::WALL_HEIGHT;
 use crate::maze::Maze;
 
 /// How one pellet ended.
@@ -22,32 +22,9 @@ pub struct PelletEnd {
     pub victim: Option<(u32, Vec3)>,
 }
 
-/// Someone a shot could stop on, posed as they stand this frame: crouched
-/// and prone players are smaller targets, jumping ones are off the floor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Body {
-    pub id: u32,
-    pub x: f32,
-    pub y: f32,
-    pub lift: f32,
-    pub stance: Stance,
-}
-
-impl Body {
-    /// A player standing on the floor.
-    pub fn standing(id: u32, x: f32, y: f32) -> Body {
-        Body {
-            id,
-            x,
-            y,
-            lift: 0.0,
-            stance: Stance::Stand,
-        }
-    }
-}
-
 /// Trace one pellet against the walls and `targets`, everyone who could be
-/// hit; the shooter must already be left out. Without `pierce` the first body
+/// hit, posed as they are this frame (stance, jump and facing all shape the
+/// hitbox, exactly as on the server); the shooter must already be left out. Without `pierce` the first body
 /// stops the pellet; with it the pellet carries on to the wall and `victim`
 /// only reports the first body crossed.
 pub fn trace_pellet(
@@ -55,15 +32,15 @@ pub fn trace_pellet(
     origin: Vec3,
     dir: Vec3,
     range: f32,
-    targets: impl Iterator<Item = Body>,
+    targets: impl Iterator<Item = Target>,
     pierce: bool,
 ) -> PelletEnd {
     let wall = wall_distance(maze, origin, dir, range);
     let victim = targets
-        .filter_map(|b| {
-            ray_player_posed(origin, dir, b.x, b.y, b.lift, b.stance)
+        .filter_map(|t| {
+            ray_target(origin, dir, &t)
                 .filter(|&(distance, _)| distance <= wall)
-                .map(|(distance, _)| (b.id, distance))
+                .map(|(distance, _)| (t.id, distance))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1));
 
@@ -194,7 +171,7 @@ mod tests {
     fn a_body_in_the_way_stops_the_pellet_unless_it_pierces() {
         let maze = corridor();
         let origin = vec3(1.5, 0.4, 1.5);
-        let targets = [Body::standing(7, 3.5, 1.5), Body::standing(9, 4.5, 1.5)];
+        let targets = [Target::standing(7, 3.5, 1.5), Target::standing(9, 4.5, 1.5)];
         let stopped = trace_pellet(&maze, origin, Vec3::X, 40.0, targets.into_iter(), false);
         // The body cylinder has radius 0.26, so the front of player 7.
         assert!(
@@ -221,7 +198,7 @@ mod tests {
             origin,
             Vec3::X,
             40.0,
-            [Body::standing(3, 6.5, 1.5)].into_iter(),
+            [Target::standing(3, 6.5, 1.5)].into_iter(),
             false,
         );
         assert_eq!(end.victim, None);
@@ -237,23 +214,23 @@ mod tests {
             origin,
             Vec3::X,
             40.0,
-            [Body::standing(4, 3.5, 1.5)].into_iter(),
+            [Target::standing(4, 3.5, 1.5)].into_iter(),
             false,
         );
         assert_eq!(standing.victim.map(|v| v.0), Some(4));
         // ...but passes over the same player lying down, to the wall.
-        let prone = Body {
-            stance: Stance::Prone,
-            ..Body::standing(4, 3.5, 1.5)
+        let prone = Target {
+            stance: crate::game::Stance::Prone,
+            ..Target::standing(4, 3.5, 1.5)
         };
         let over = trace_pellet(&maze, origin, Vec3::X, 40.0, [prone].into_iter(), false);
         assert_eq!(over.victim, None);
         assert!(over.surface.is_some());
         // And a jumping player is hit higher up.
         let high = vec3(1.5, 0.95, 1.5);
-        let jumping = Body {
+        let jumping = Target {
             lift: 0.4,
-            ..Body::standing(4, 3.5, 1.5)
+            ..Target::standing(4, 3.5, 1.5)
         };
         let hit = trace_pellet(&maze, high, Vec3::X, 40.0, [jumping].into_iter(), false);
         assert_eq!(hit.victim.map(|v| v.0), Some(4));

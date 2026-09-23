@@ -4,6 +4,7 @@
 //! up to date and emits `FxEvent`s; the presentation (`render`, `effects`,
 //! `hud`, `audio`) draws and plays them. `state` is the seam between the two.
 
+pub mod announcer;
 pub mod audio;
 pub mod autopilot;
 pub mod effects;
