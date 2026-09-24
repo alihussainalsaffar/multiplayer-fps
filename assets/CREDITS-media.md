@@ -138,13 +138,13 @@ is also pitched up and high-passed.
 
 All three tracks are by **Juhani Junkala**, from "4 Chiptunes (Adventure)" (also
 sold as part of SubspaceAudio's "400 Indie Game Music Loops"). Licence:
-**CC0**, confirmed on the OpenGameArt page. Both tracks loop seamlessly.
+**CC0**, confirmed on the OpenGameArt page. All three loop seamlessly.
 
 | File | Source file | Download URL | Length | Changes |
 |---|---|---|---|---|
 | `battle.ogg` | `Juhani Junkala [Chiptune Adventures] 3. Boss Fight.ogg` | https://opengameart.org/sites/default/files/Juhani%20Junkala%20%5BChiptune%20Adventures%5D%203.%20Boss%20Fight.ogg | 71.7 s | Static gain of -6.6 dB (-11.4 LUFS to about -18 LUFS). Re-encoded as OGG Vorbis, stereo, 44100 Hz, `-q:a 3`. Length is kept to the sample, so the loop is preserved. |
 | `pause.ogg` (the pause menu; was `menu.ogg`) | `Juhani Junkala [Chiptune Adventures] 4. Stage Select.ogg` | https://opengameart.org/sites/default/files/Juhani%20Junkala%20%5BChiptune%20Adventures%5D%204.%20Stage%20Select.ogg | 21.3 s | Static gain of -6.8 dB (to about -20 LUFS, quieter than battle). Re-encoded as OGG Vorbis, stereo, 44100 Hz, `-q:a 3`. Loop preserved. |
-| `title.ogg` (the main menu) | `Juhani Junkala [Chiptune Adventures] 1. Stage 1.ogg`, from the pack's OGG zip (https://opengameart.org/sites/default/files/Juhani%20Junkala%20%5BChiptune%20Adventures%5D%20OGG.zip; its INFO.txt: "released under CC0 creative commons license") | 41.1 s | Static gain of -8.0 dB (-11.8 LUFS to -19.9 LUFS). Re-encoded as OGG Vorbis, stereo, 44100 Hz, `-q:a 3`. Loop preserved. |
+| `title.ogg` (the main menu) | `Juhani Junkala [Chiptune Adventures] 1. Stage 1.ogg` (its INFO.txt: "released under CC0 creative commons license") | https://opengameart.org/sites/default/files/Juhani%20Junkala%20%5BChiptune%20Adventures%5D%20OGG.zip (the pack's OGG zip) | 41.1 s | Static gain of -8.0 dB (-11.8 LUFS to -19.9 LUFS). Re-encoded as OGG Vorbis, stereo, 44100 Hz, `-q:a 3`. Loop preserved. |
 
 Source page: https://opengameart.org/content/4-chiptunes-adventure
 
