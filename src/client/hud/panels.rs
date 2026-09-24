@@ -12,6 +12,11 @@ use crate::game::weapons::ALL_WEAPONS;
 use crate::game::{MatchPhase, PickupKind, Team, MAX_ARMOR, MAX_HEALTH, OVERHEAL_HEALTH};
 
 const SUICIDE: &str = "SUICIDE";
+/// What a warmup is for, under its banner.
+pub(super) const WARMUP_NOTE: &str = "kills don't count - practice";
+const WARMUP_W: f32 = 300.0;
+/// The last seconds of a warmup count down big in the middle of the screen.
+pub(super) const COUNTDOWN_FROM: f32 = 10.0;
 
 impl Hud {
     // ------------------------------------------------------------ top centre
@@ -79,19 +84,7 @@ impl Hud {
 
         let mut y = below + ui.px(22.0);
         if state.phase == MatchPhase::Warmup {
-            let pulse = (state.time * 2.0).sin() * 0.2 + 0.8;
-            let text = if t > 0.0 { "WARMUP - match starting" } else { "WARMUP - waiting for players" };
-            self.fonts.text_at(
-                ui,
-                text,
-                ui.cx,
-                y,
-                Size::Body,
-                Face::Ui,
-                alpha(WARN, pulse),
-                Align::Center,
-            );
-            y += ui.px(24.0);
+            y = self.draw_warmup(ui, state, below + ui.px(8.0)) + ui.px(20.0);
         }
 
         for (text, age) in self.notices.iter().rev() {
@@ -99,6 +92,33 @@ impl Hud {
             self.fonts.text_at(ui, text, ui.cx, y, Size::Body, Face::Ui, alpha(INK, a), Align::Center);
             y += ui.px(24.0);
         }
+    }
+
+    /// The warmup banner under the match clock: what it is, how long is
+    /// left, and that none of it counts. Returns the bottom edge.
+    fn draw_warmup(&self, ui: &Ui, state: &ClientState, top: f32) -> f32 {
+        let t = state.time_left;
+        let w = ui.px(WARMUP_W);
+        let h = ui.px(52.0);
+        let x = ui.cx - w * 0.5;
+        let pulse = (state.time * 2.4).sin() * 0.5 + 0.5;
+        tagged_panel(x, top, w, h, WARN, 0.95, ui);
+        draw_rectangle_lines(x, top, w, h, ui.px(1.0), alpha(WARN, 0.25 + 0.25 * pulse));
+        let pad = ui.px(12.0);
+        let row = top + ui.px(24.0);
+        self.fonts.text(ui, "WARMUP", x + pad, row, Size::Title, Face::Hud, WARN);
+        // The time left, or what it is waiting for.
+        let (clock, size) = if t > 0.0 {
+            (format_clock(t), Size::Title)
+        } else {
+            ("WAITING FOR PLAYERS".to_string(), Size::Tiny)
+        };
+        let last = t > 0.0 && t <= COUNTDOWN_FROM;
+        let clock_color = if last { mix(INK, WARN, pulse) } else { INK };
+        let base = if t > 0.0 { row } else { row - ui.px(6.0) };
+        self.fonts.text_at(ui, &clock, x + w - pad, base, size, Face::Hud, clock_color, Align::Right);
+        self.fonts.text_at(ui, WARMUP_NOTE, ui.cx, top + h - ui.px(9.0), Size::Small, Face::Ui, DIM, Align::Center);
+        top + h
     }
 
     // ------------------------------------------------------------- top right

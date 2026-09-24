@@ -14,7 +14,10 @@ use crate::protocol::{PlayerSnap, FLAG_BOT};
 impl Hud {
     pub(super) fn draw_banner(&self, ui: &Ui, state: &ClientState) {
         // The last seconds of warmup count down in the middle of the screen.
-        if state.phase == MatchPhase::Warmup && state.time_left > 0.0 && state.time_left <= 5.0 {
+        if state.phase == MatchPhase::Warmup
+            && state.time_left > 0.0
+            && state.time_left <= super::panels::COUNTDOWN_FROM
+        {
             let n = state.time_left.ceil() as i32;
             let frac = state.time_left - state.time_left.floor();
             // Each number lands big and settles as its second runs out.

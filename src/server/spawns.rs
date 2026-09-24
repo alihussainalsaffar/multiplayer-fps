@@ -1,7 +1,10 @@
 //! Where players come back, and coming back.
 
+use macroquad::math::{vec2, Vec2};
+
 use crate::game::projectile::GRENADES_START;
-use crate::game::{GameMode, MatchPhase, Stance, MAX_HEALTH, SPAWN_PROTECTION};
+use crate::game::trace::clear_line;
+use crate::game::{GameMode, Gait, MatchPhase, Stance, MAX_HEALTH, SPAWN_PROTECTION};
 use crate::protocol::Event;
 
 use super::world::World;
@@ -9,10 +12,31 @@ use super::world::World;
 /// A teammate this close to a spawn point makes it a poor choice: two
 /// players dropped on one spot is a free double kill.
 const CROWDED: f32 = 1.0;
+/// Enemies further than this all count the same: past it a spot is safe
+/// enough, and other things (sight, side, chance) should decide.
+const DISTANCE_CAP: f32 = 16.0;
+/// Coming back closer than this to an enemy is a last resort.
+const SAFE_DISTANCE: f32 = 6.0;
+const UNSAFE_PENALTY: f32 = 10.0;
+/// Coming back in an enemy's line of sight (within this range) is nearly
+/// as bad: that is how a spawn gets camped.
+const SIGHT_RANGE: f32 = 20.0;
+const SEEN_PENALTY: f32 = 12.0;
+/// Team play: how much being on the own team's side counts, per tile.
+const SIDE_WEIGHT: f32 = 0.35;
+/// Spots within this much of the best score are equally likely picks.
+const CLOSE_ENOUGH: f32 = 2.0;
 
 impl World {
-    /// The spawn point farthest from every living enemy, so nobody respawns
-    /// in someone's crosshair. Ties (an empty map) are broken at random.
+    /// A safe place to come back: away from every living enemy and out of
+    /// their sight, on the team's own side in team play, and not predictable.
+    ///
+    /// Each candidate is scored: distance to the nearest enemy (capped, so a
+    /// far corner is not always the answer), a heavy penalty if any enemy can
+    /// see it or stands within SAFE_DISTANCE, a teammate standing on it rules
+    /// it out, and in team modes a bonus for lying nearer the own team than
+    /// the enemy. The pick is random among the spots close to the best score,
+    /// so nobody can camp "the" spawn point.
     pub(super) fn spawn_point(&mut self, for_id: u32) -> (f32, f32) {
         let mut points = self.map.spawns.clone();
         if points.is_empty() {
@@ -26,30 +50,49 @@ impl World {
         }
         let team = self.players.get(&for_id).map(|p| p.team);
         let teams = self.config.mode.has_teams();
-        let others: Vec<(f32, f32, bool)> = self
-            .players
-            .values()
-            .filter(|p| p.alive && p.id != for_id)
-            .map(|p| (p.x, p.y, teams && Some(p.team) == team))
-            .collect();
+        let (mut friends, mut enemies) = (Vec::new(), Vec::new());
+        for p in self.players.values().filter(|p| p.alive && p.id != for_id) {
+            if teams && Some(p.team) == team {
+                friends.push(vec2(p.x, p.y));
+            } else {
+                enemies.push(vec2(p.x, p.y));
+            }
+        }
+        let centroid = |group: &[Vec2]| {
+            (!group.is_empty()).then(|| group.iter().copied().sum::<Vec2>() / group.len() as f32)
+        };
+        let sides = centroid(&friends).zip(centroid(&enemies));
+        let maze = &self.map.maze;
 
-        let score = |&(x, y): &(f32, f32)| {
-            others
+        let score = |&(x, y): &(f32, f32)| -> f32 {
+            let at = vec2(x, y);
+            if friends.iter().any(|f| f.distance(at) < CROWDED) {
+                return f32::MIN;
+            }
+            let nearest = enemies
                 .iter()
-                .map(|&(ox, oy, friend)| {
-                    let d = (ox - x).hypot(oy - y);
-                    match friend {
-                        true if d < CROWDED => 0.0,
-                        true => f32::MAX,
-                        false => d,
-                    }
-                })
-                .fold(f32::MAX, f32::min)
+                .map(|e| e.distance(at))
+                .fold(DISTANCE_CAP, f32::min);
+            let mut score = nearest;
+            if nearest < SAFE_DISTANCE {
+                score -= UNSAFE_PENALTY;
+            }
+            let seen = enemies
+                .iter()
+                .any(|e| e.distance(at) < SIGHT_RANGE && clear_line(maze, *e, at));
+            if seen {
+                score -= SEEN_PENALTY;
+            }
+            if let Some((own, theirs)) = sides {
+                // Positive on the own team's side of the map.
+                score += (theirs.distance(at) - own.distance(at)) * SIDE_WEIGHT;
+            }
+            score
         };
         let scores: Vec<f32> = points.iter().map(score).collect();
         let best = scores.iter().copied().fold(f32::MIN, f32::max);
         let finalists: Vec<usize> = (0..points.len())
-            .filter(|&i| scores[i] >= best - 1e-3)
+            .filter(|&i| scores[i] >= best - CLOSE_ENOUGH)
             .collect();
         points[finalists[self.rng.below(finalists.len())]]
     }
@@ -76,6 +119,8 @@ impl World {
         player.prev_stance = Stance::Stand;
         player.lift = 0.0;
         player.aiming = false;
+        player.gait = Gait::Run;
+        player.prev_gait = Gait::Run;
         player.grenades = GRENADES_START;
         let yaw = player.yaw;
         if let Some(bot) = player.bot.as_mut() {

@@ -5,6 +5,7 @@ fn pos(seq: u32, x: f32, y: f32) -> ClientMessage {
         stance: crate::game::Stance::Stand,
         lift: 0.0,
         aim: false,
+        gait: crate::game::Gait::Run,
         seq,
         x,
         y,
@@ -85,6 +86,7 @@ fn pitch_is_clamped() {
         stance: crate::game::Stance::Stand,
         lift: 0.0,
         aim: false,
+        gait: crate::game::Gait::Run,
         seq: 1,
         x: 3.5,
         y: 1.5,
@@ -100,6 +102,7 @@ fn pos_in(seq: u32, x: f32, y: f32, stance: crate::game::Stance) -> ClientMessag
         stance,
         lift: 0.0,
         aim: false,
+        gait: crate::game::Gait::Run,
         seq,
         x,
         y,
@@ -173,4 +176,52 @@ fn nobody_walks_into_another_player_but_nobody_gets_stuck_either() {
     w.players.get_mut(&other).unwrap().alive = false;
     w.handle(addr(1), pos(6, 4.4, 1.5), 2.2);
     assert_eq!(at(&w, id), (4.4, 1.5));
+}
+
+#[test]
+fn a_slide_counts_only_straight_out_of_a_sprint_and_only_for_its_length() {
+    use crate::game::{Gait, Stance, SLIDE_SPEED, SLIDE_TIME, SPRINT_SPEED};
+    let (mut w, id) = walker();
+    let p = w.players.get_mut(&id).unwrap();
+
+    // Claiming a slide from a run is just a run.
+    p.set_stance(Stance::Crouch, 10.0);
+    p.set_gait(Gait::Slide, 10.0);
+    assert_eq!(p.gait, Gait::Run);
+
+    // Sprint on the feet, then crouch into a slide: that one counts.
+    p.set_stance(Stance::Stand, 20.0);
+    p.set_gait(Gait::Sprint, 20.0);
+    assert_eq!(p.gait, Gait::Sprint);
+    assert!((p.speed_allowance(21.0) - SPRINT_SPEED).abs() < 1e-6);
+    p.set_stance(Stance::Crouch, 21.0);
+    p.set_gait(Gait::Slide, 21.0);
+    assert_eq!(p.gait, Gait::Slide);
+    assert!((p.speed_allowance(21.2) - SLIDE_SPEED).abs() < 1e-6);
+
+    // Held past its length, it is a run again.
+    p.set_gait(Gait::Slide, 21.0 + SLIDE_TIME as f64 + 1.0);
+    assert_eq!(p.gait, Gait::Run);
+
+    // No sprinting from a crouch.
+    p.set_gait(Gait::Sprint, 30.0);
+    assert_eq!(p.gait, Gait::Run);
+}
+
+#[test]
+fn walking_is_only_silent_if_it_is_slow_and_nobody_fires_mid_sprint() {
+    use crate::game::{Gait, Stance, WALK_SPEED};
+    let (mut w, id) = walker();
+    let p = w.players.get_mut(&id).unwrap();
+    p.set_stance(Stance::Stand, 10.0);
+    p.set_gait(Gait::Walk, 10.0);
+    // Past the grace after the change: walking pace only.
+    assert!((p.speed_allowance(11.0) - WALK_SPEED).abs() < 1e-6);
+
+    p.set_gait(Gait::Sprint, 12.0);
+    assert!(!p.ready_to_fire(13.0), "fired from a sprint");
+    p.set_gait(Gait::Run, 13.0);
+    p.raised_at = f64::NEG_INFINITY;
+    p.next_fire = f64::NEG_INFINITY;
+    assert!(p.ready_to_fire(13.5));
 }

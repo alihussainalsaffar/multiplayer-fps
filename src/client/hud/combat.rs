@@ -1,7 +1,7 @@
 //! The crosshair area: reticle, hit and frag confirms, damage numbers,
 //! damage direction arcs, and the screen-edge washes.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use macroquad::prelude::*;
 
@@ -11,6 +11,9 @@ use super::Hud;
 use crate::client::settings::Settings;
 use crate::client::state::ClientState;
 use crate::game::Weapon;
+
+/// Streaks in the sprint wash.
+const SPEED_LINES: usize = 36;
 
 /// Below this the edges pulse red.
 const LOW_HEALTH: i32 = 30;
@@ -34,6 +37,44 @@ impl Hud {
             let shimmer = (state.time * 3.0).sin() * 0.5 + 0.5;
             draw_vignette(&self.vignette, ui, alpha(ACCENT, 0.10 + shimmer * 0.08));
         }
+        self.draw_speed_with(ui, state);
+    }
+
+    /// Just the sprint and slide wash, for a caller that draws no other HUD
+    /// (the render preview).
+    pub fn draw_speed(&self, state: &ClientState) {
+        self.draw_speed_with(&Ui::now(), state);
+    }
+
+    /// Moving fast: the edges of the view darken a touch and faint streaks
+    /// race out past them, stronger as a slide kicks off.
+    fn draw_speed_with(&self, ui: &Ui, state: &ClientState) {
+        let me = &state.me;
+        if !me.alive {
+            return;
+        }
+        let (sprint, slide) = crate::client::render::viewmodel::gait_blends(me);
+        // Sights up, the eye is on the target, not the rush.
+        let s = sprint.max(slide * (0.6 + 0.4 * me.slide)) * (1.0 - me.aim.clamp(0.0, 1.0));
+        if s <= 0.01 {
+            return;
+        }
+        draw_vignette(&self.vignette, ui, Color::new(0.0, 0.0, 0.0, 0.28 * s));
+        let reach = (ui.sw * ui.sw + ui.sh * ui.sh).sqrt() * 0.5;
+        let thick = ui.px(1.5).max(1.0);
+        for i in 0..SPEED_LINES {
+            // A fixed scatter of angles, each streak on its own clock.
+            let seed = (i as f32 * 12.9898).sin() * 43_758.547;
+            let jitter = seed - seed.floor();
+            let angle = (i as f32 + jitter * 0.8) / SPEED_LINES as f32 * TAU;
+            let k = (state.time * (1.3 + jitter) + jitter * 7.0).fract();
+            let dir = vec2(angle.cos(), angle.sin());
+            let inner = reach * (0.55 + 0.35 * k);
+            let outer = inner + reach * (0.08 + 0.1 * jitter);
+            let a = 0.16 * s * (k * PI).sin();
+            let (p, q) = (vec2(ui.cx, ui.cy) + dir * inner, vec2(ui.cx, ui.cy) + dir * outer);
+            draw_line(p.x, p.y, q.x, q.y, thick, Color::new(1.0, 1.0, 1.0, a));
+        }
     }
 
     pub(super) fn draw_combat(&self, ui: &Ui, state: &ClientState, settings: &Settings) {
@@ -50,7 +91,10 @@ impl Hud {
         let weapon = me.weapon;
         // The sights (or the scope) take over from the crosshair as they
         // come up; the reload ring below stays.
-        let shown = crosshair_alpha(weapon.spec().scoped, me.aim);
+        // A sprint carries the gun low and cannot fire: the crosshair
+        // all but goes with it.
+        let (sprint, _) = crate::client::render::viewmodel::gait_blends(me);
+        let shown = crosshair_alpha(weapon.spec().scoped, me.aim) * (1.0 - 0.85 * sprint);
         let color = hex_color(settings.crosshair_color);
         let color = alpha(color, color.a * shown);
         let o = ui.px(1.0).max(1.0);
@@ -197,17 +241,53 @@ impl Hud {
         }
     }
 
+    /// Share of spawn protection left, 1 down to 0, while it lasts: timed
+    /// from when it was first seen on (the server ends it early if we
+    /// fire, and the flag says so).
+    fn protection_left(&self, state: &ClientState) -> Option<f32> {
+        if !state.me.protected {
+            self.protected_since.set(None);
+            return None;
+        }
+        let since = match self.protected_since.get() {
+            // A clock that went backwards is a fresh HUD clock: start over.
+            Some(start) if start <= state.time => start,
+            _ => {
+                self.protected_since.set(Some(state.time));
+                state.time
+            }
+        };
+        let total = crate::game::SPAWN_PROTECTION.max(0.1);
+        Some((1.0 - (state.time - since) / total).clamp(0.0, 1.0))
+    }
+
+    /// Spawn protection under the crosshair: a shield in a ring that drains
+    /// as it runs out, and what it is. Returns the bottom edge.
+    fn draw_protection(&self, ui: &Ui, state: &ClientState, x: f32, top: f32, left: f32) -> f32 {
+        let r = ui.px(20.0);
+        let c = vec2(x, top + r);
+        // Faster and brighter as it runs out.
+        let rate = 4.0 + 6.0 * (1.0 - left);
+        let pulse = (state.time * rate).sin() * 0.5 + 0.5;
+        draw_circle(c.x, c.y, r + ui.px(3.0), alpha(PANEL, 0.75));
+        let thick = ui.px(3.0);
+        draw_arc(c.x, c.y, 48, r, 0.0, thick, 360.0, alpha(ACCENT, 0.18));
+        // draw_arc measures from +x, clockwise on screen: start at the top
+        // and keep what is left, so it drains the way a clock runs.
+        let span = 360.0 * left;
+        draw_arc(c.x, c.y, 48, r, -90.0 + (360.0 - span), thick, span, alpha(ACCENT, 0.95));
+        icon_shield(c.x, c.y, ui.px(19.0), alpha(ACCENT, 0.7 + 0.3 * pulse));
+        let secs = left * crate::game::SPAWN_PROTECTION;
+        let label = format!("PROTECTED  {secs:.1}");
+        let base = c.y + r + ui.px(18.0);
+        self.fonts.text_at(ui, &label, x, base, Size::Tiny, Face::Hud, alpha(ACCENT, 0.75 + 0.25 * pulse), Align::Center);
+        base
+    }
+
     fn draw_prompts(&self, ui: &Ui, state: &ClientState, c: Vec2) {
         let mut y = c.y + ui.px(92.0);
-        if state.me.protected {
-            let pulse = (state.time * 4.0).sin() * 0.25 + 0.75;
-            let label = "SPAWN PROTECTION";
-            let w = self.fonts.measure(ui, label, Size::Tiny, Face::Hud);
-            let icon = ui.px(12.0);
-            let x = c.x - (w + icon + ui.px(6.0)) * 0.5;
-            icon_shield(x + icon * 0.5, y - ui.cap(Size::Tiny) * 0.5, icon, alpha(ACCENT, pulse));
-            self.fonts.text(ui, label, x + icon + ui.px(6.0), y, Size::Tiny, Face::Hud, alpha(ACCENT, pulse));
-            y += ui.px(20.0);
+        if let Some(left) = self.protection_left(state) {
+            y = self.draw_protection(ui, state, c.x, y, left) + ui.px(8.0);
         }
         let Some(snap) = &state.my_snap else { return };
         if snap.weapon != state.me.weapon || state.me.reload.is_some() {

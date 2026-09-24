@@ -200,6 +200,41 @@ fn shell(b: &mut Batches, mdl: &Mdl, world: Mat4, color: [f32; 4]) {
     }
 }
 
+/// Spawn protection's colour: a cold electric blue.
+const PROTECT: [f32; 3] = [0.35, 0.8, 1.0];
+
+/// How tall a protected player's rings climb: their height in the stance
+/// they are easing into.
+fn protected_height(anim: &crate::rig::AnimState) -> f32 {
+    let ratio = |stance: Stance| stance.body_top() / Stance::Stand.body_top() - 1.0;
+    let scale = 1.0
+        + ratio(Stance::Crouch) * anim.crouch.clamp(0.0, 1.0)
+        + ratio(Stance::Prone) * anim.prone.clamp(0.0, 1.0);
+    crate::game::PLAYER_HEIGHT * scale.max(0.2)
+}
+
+/// Spawn protection, obvious at a glance and from any side: a bright ring
+/// on the floor that breathes, and rings of light climbing the body from
+/// the feet over the head, fading as they go.
+fn protection_rings(b: &mut Batches, feet: Vec3, tall: f32, time: f32) {
+    const RINGS: usize = 3;
+    let mesh = b.glow.room(4 * (RINGS + 2), 6 * (RINGS + 2));
+    let breathe = 0.5 + 0.5 * (time * 5.0).sin();
+    let [r, g, bl] = PROTECT;
+    let ring = Sprite::Ring.uv();
+    let base = feet + Vec3::Y * 0.006;
+    flat(mesh, base, Vec3::Y, 0.34 + 0.04 * breathe, time, ring, rgba([r, g, bl, 0.7 + 0.3 * breathe]));
+    flat(mesh, base, Vec3::Y, 0.3, 0.0, Sprite::Dot.uv(), rgba([r, g, bl, 0.22]));
+    for k in 0..RINGS {
+        let rise = (time * 0.9 + k as f32 / RINGS as f32).fract();
+        let at = feet + Vec3::Y * (rise * (tall + 0.08));
+        // In quickly at the feet, out over the head.
+        let a = (rise / 0.1).min(1.0) * (1.0 - rise).powf(0.7);
+        let size = 0.3 - 0.06 * rise;
+        flat(mesh, at, Vec3::Y, size, k as f32, ring, rgba([r, g, bl, 0.75 * a]));
+    }
+}
+
 /// Tracks when each player died, so bodies can lie a moment then sink.
 #[derive(Default)]
 pub struct Bodies {
@@ -322,7 +357,7 @@ pub fn players(
                     let start = glow.vertices.len();
                     skin.rig.append_posed(glow, body, &r.anim, WHITE);
                     let uv = Sprite::Solid.uv();
-                    let c = rgba([0.35, 0.75, 1.0, 0.18 + 0.2 * pulse]);
+                    let c = rgba([PROTECT[0], PROTECT[1], PROTECT[2], 0.26 + 0.24 * pulse]);
                     for v in &mut glow.vertices[start..] {
                         v.uv = vec2(uv.u0, uv.v0);
                         v.color = c;
@@ -332,6 +367,10 @@ pub fn players(
             }
             None => eyeball(b, lib, r, lift - sink, tint, protected, state.time),
         };
+        if protected {
+            let tall = protected_height(&r.anim) + lift;
+            protection_rings(b, feet, tall, state.time + r.snap.id as f32 * 0.37);
+        }
         let weapon = r.snap.weapon;
         let mdl = &lib.weapons[weapon.index() as usize];
         let gun = gun_frame
@@ -383,7 +422,7 @@ fn eyeball(
     append(b, &lib.eye, world, tint);
     if protected {
         let pulse = 0.5 + 0.5 * (time * 9.0).sin();
-        shell(b, &lib.eye, world, [0.35, 0.75, 1.0, 0.18 + 0.2 * pulse]);
+        shell(b, &lib.eye, world, [PROTECT[0], PROTECT[1], PROTECT[2], 0.26 + 0.24 * pulse]);
     }
     // The gun floats at its right side, aimed with the gaze.
     orient * Mat4::from_translation(vec3(EYE_RADIUS + 0.06, -0.08, -0.05))

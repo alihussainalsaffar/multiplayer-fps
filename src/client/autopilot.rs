@@ -118,6 +118,8 @@ impl Autopilot {
             intent.turn = step_angle(state.me.yaw, self.heading, TURN_RATE * 0.6 * dt);
             intent.look_up = (-state.me.pitch).clamp(-dt, dt);
             intent.forward = if ahead < 0.5 { 0.0 } else { 1.0 };
+            // Sprint down open corridors.
+            intent.sprint = ahead > 3.0;
             // A hop now and then, like a bored player.
             if self.jump_in <= 0.0 {
                 intent.jump = true;

@@ -17,6 +17,8 @@ pub enum Action {
     Jump,
     Crouch,
     Prone,
+    Sprint,
+    Walk,
     Fire,
     AimDownSights,
     HoldBreath,
@@ -41,7 +43,7 @@ pub enum Action {
     ToggleStats,
 }
 
-pub const ACTION_COUNT: usize = 31;
+pub const ACTION_COUNT: usize = 33;
 
 /// In menu order. `Action as usize` indexes this table.
 pub const ALL_ACTIONS: [Action; ACTION_COUNT] = [
@@ -54,6 +56,8 @@ pub const ALL_ACTIONS: [Action; ACTION_COUNT] = [
     Action::Jump,
     Action::Crouch,
     Action::Prone,
+    Action::Sprint,
+    Action::Walk,
     Action::Fire,
     Action::AimDownSights,
     Action::HoldBreath,
@@ -125,6 +129,8 @@ impl Action {
             Action::Jump => "jump",
             Action::Crouch => "crouch",
             Action::Prone => "prone",
+            Action::Sprint => "sprint",
+            Action::Walk => "walk",
             Action::Fire => "fire",
             Action::AimDownSights => "aim",
             Action::HoldBreath => "hold_breath",
@@ -166,6 +172,8 @@ impl Action {
             Action::Jump => "Jump",
             Action::Crouch => "Crouch",
             Action::Prone => "Go prone",
+            Action::Sprint => "Sprint (crouch to slide)",
+            Action::Walk => "Walk quietly",
             Action::Fire => "Fire",
             Action::AimDownSights => "Aim down sights",
             Action::HoldBreath => "Hold breath (scoped)",
@@ -194,7 +202,8 @@ impl Action {
     pub fn group(self) -> Group {
         use Action::*;
         match self {
-            MoveForward | MoveBack | StrafeLeft | StrafeRight | TurnLeft | TurnRight | Jump | Crouch | Prone => {
+            MoveForward | MoveBack | StrafeLeft | StrafeRight | TurnLeft | TurnRight | Jump | Crouch | Prone | Sprint
+            | Walk => {
                 Group::Movement
             }
             Fire | AimDownSights | HoldBreath | Reload | ThrowGrenade => Group::Combat,

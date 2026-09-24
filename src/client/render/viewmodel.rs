@@ -136,6 +136,20 @@ pub const SCOPE_HIDE: f32 = 0.85;
 /// How far a scoped gun is drawn back toward the eye as it comes up.
 const SCOPE_PULL: f32 = 0.014;
 
+/// How much bigger the bob gets at a full sprint (on top of 1).
+pub const SPRINT_BOB: f32 = 1.6;
+
+/// The sprint and slide poses' weights, 0..1 each, eased. `me.sprint` is
+/// already an eased blend; `me.slide` is the slide's progress (1 as it
+/// starts, falling to 0), which jumps to 1 at the start, so the slide
+/// pose is an envelope over it: in within the first tenth of the slide,
+/// out over its last third, zero at both ends.
+pub fn gait_blends(me: &LocalPlayer) -> (f32, f32) {
+    let slide = me.slide.clamp(0.0, 1.0);
+    let envelope = smooth((1.0 - slide) / 0.12) * smooth(slide / 0.35);
+    (smooth(me.sprint), envelope)
+}
+
 /// How far the sights are up, eased: 0 at the hip, 1 fully aimed. A
 /// scoped gun gets there by [`SCOPE_HIDE`], when the scope takes over.
 pub fn aim_blend(me: &LocalPlayer) -> f32 {
@@ -251,12 +265,34 @@ pub fn held_pose(me: &LocalPlayer, sway: Sway, time: f32) -> Mat4 {
     // is square to the view: the barrel runs along the look.
     let mut yaw = 0.05 * hip;
 
-    // Walk bob: side to side once a stride, dipping twice.
-    let speed = me.speed.clamp(0.0, 1.0) * calm;
+    // Sprinting and sliding, eased (see `gait_blends`). Sights up wins:
+    // the two never really meet, but a blend on the way out must not fight
+    // the sights coming up.
+    let (sprint, slide) = gait_blends(me);
+    let (sprint, slide) = (sprint * hip, slide * hip);
+
+    // Walk bob: side to side once a stride, dipping twice. It grows faster
+    // than the speed, so a quiet walk barely sways; a sprint swings it
+    // harder, with a figure-of-eight twist. A slide has no stride.
+    let speed = me.speed.clamp(0.0, 1.0);
+    let bob = speed * speed.sqrt() * calm * (1.0 + SPRINT_BOB * sprint) * (1.0 - slide);
     let phase = me.walk_phase;
-    offset.x += phase.sin() * 0.0045 * speed;
-    offset.y -= phase.sin().powi(2) * 0.004 * speed;
-    roll += phase.sin() * 0.03 * speed;
+    offset.x += phase.sin() * 0.0045 * bob;
+    offset.y -= phase.sin().powi(2) * 0.004 * bob;
+    roll += phase.sin() * 0.03 * bob;
+    yaw += (phase * 2.0).sin() * 0.03 * sprint * speed;
+
+    // The sprint carry: the gun drops, comes in toward the middle and turns
+    // its muzzle across the body, canted over.
+    offset += vec3(-0.002, -0.022, -0.006) * sprint;
+    yaw += 0.42 * sprint;
+    pitch -= 0.22 * sprint;
+    roll += 0.38 * sprint;
+    // The slide: lower, canted the other way as the body leans back onto
+    // one hip, the muzzle up a touch.
+    offset += vec3(-0.004, -0.014, 0.002) * slide;
+    roll -= 0.3 * slide;
+    pitch += 0.06 * slide;
     // Breathing, so a still gun is not dead.
     offset.y += (time * 1.7).sin() * 0.0008 * calm;
 
@@ -456,7 +492,148 @@ mod tests {
                 }
             }
         }
+        // Sprinting and sliding, over the stride, with what can happen on
+        // the way in and out of them.
+        for weapon in ALL_WEAPONS {
+            for &aim in aims(weapon) {
+                for (sprint, slide) in GAITS {
+                    for phase in [0.0, FRAC_PI_2, PI, 3.0 * FRAC_PI_2] {
+                        for stance in [Stance::Stand, Stance::Crouch] {
+                            for (recoil, reload, raise) in [
+                                (0.0, None, None),
+                                (1.0, None, None),
+                                (0.0, Some(0.5), None),
+                                (0.0, None, Some(0.0)),
+                            ] {
+                                for (throw, vertical) in [(10.0, 0.0), (0.2, 4.0), (0.3, -6.0)] {
+                                    let mut me = LocalPlayer::new(3.5, 3.5);
+                                    me.weapon = weapon;
+                                    me.aim = aim;
+                                    me.sprint = sprint;
+                                    me.slide = slide;
+                                    me.recoil = recoil;
+                                    me.reload = reload;
+                                    me.raise = raise;
+                                    me.walk_phase = phase;
+                                    me.speed = 1.0;
+                                    me.yaw = 0.7;
+                                    me.pitch = -0.4;
+                                    me.stance = stance;
+                                    me.eye_height = stance.eye_height();
+                                    me.since_throw = throw;
+                                    me.vertical_speed = vertical;
+                                    out.push(me);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         out
+    }
+
+    /// (sprint, slide) pairs worth checking: a full sprint and one easing
+    /// out, and a slide just started, in full swing and nearly over.
+    const GAITS: [(f32, f32); 6] = [
+        (1.0, 0.0),
+        (0.6, 0.0),
+        (0.0, 0.95),
+        (0.0, 0.7),
+        (0.0, 0.2),
+        (0.4, 0.8),
+    ];
+
+    /// A player at full `speed` in a gait, sights at `aim`.
+    fn moving(weapon: Weapon, speed: f32, sprint: f32, slide: f32, aim: f32) -> LocalPlayer {
+        let mut me = aiming(weapon, aim);
+        me.speed = speed;
+        me.sprint = sprint;
+        me.slide = slide;
+        me
+    }
+
+    /// How far the model origin wanders over a stride.
+    fn stride_wander(me: &LocalPlayer) -> f32 {
+        let mut me = me.clone();
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for step in 0..32 {
+            me.walk_phase = step as f32 * PI / 16.0;
+            let p = held_pose(&me, Sway::default(), 0.0).transform_point3(Vec3::ZERO);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        (hi - lo).length()
+    }
+
+    #[test]
+    fn sprinting_lowers_the_gun_across_the_body_and_bobs_it_harder() {
+        for weapon in ALL_WEAPONS {
+            let at = |me: &LocalPlayer| held_pose(me, Sway::default(), 0.0);
+            let run = at(&moving(weapon, 1.0, 0.0, 0.0, 0.0));
+            let sprint = at(&moving(weapon, 1.0, 1.0, 0.0, 0.0));
+            let (a, b) = (run.transform_point3(Vec3::ZERO), sprint.transform_point3(Vec3::ZERO));
+            assert!(b.y < a.y - 0.015, "{weapon:?} {a} -> {b}");
+            // The muzzle turned across to the left and down.
+            let muzzle = sprint.transform_vector3(Vec3::NEG_Z).normalize();
+            assert!(muzzle.x < -0.3 && muzzle.y < -0.1, "{weapon:?} points {muzzle}");
+            // Canted over.
+            let top = sprint.transform_vector3(Vec3::Y).normalize();
+            assert!(top.x < -0.2, "{weapon:?} top {top}");
+            // A bigger bob.
+            let (bob_run, bob_sprint) = (
+                stride_wander(&moving(weapon, 1.0, 0.0, 0.0, 0.0)),
+                stride_wander(&moving(weapon, 1.0, 1.0, 0.0, 0.0)),
+            );
+            assert!(bob_sprint > bob_run * 1.8, "{weapon:?} bob {bob_sprint} vs {bob_run}");
+        }
+    }
+
+    #[test]
+    fn a_walk_bobs_less_than_its_share_of_the_speed() {
+        for weapon in ALL_WEAPONS {
+            let run = stride_wander(&moving(weapon, 1.0, 0.0, 0.0, 0.0));
+            let walk = stride_wander(&moving(weapon, 0.5, 0.0, 0.0, 0.0));
+            assert!(walk < run * 0.4, "{weapon:?} walk {walk} run {run}");
+        }
+    }
+
+    #[test]
+    fn a_slide_drops_and_cants_the_gun_in_and_out_smoothly() {
+        for weapon in ALL_WEAPONS {
+            let at = |slide: f32| held_pose(&moving(weapon, 1.0, 0.0, slide, 0.0), Sway::default(), 0.0);
+            let (still, mid) = (at(0.0), at(0.6));
+            let (a, b) = (still.transform_point3(Vec3::ZERO), mid.transform_point3(Vec3::ZERO));
+            assert!(b.y < a.y - 0.006, "{weapon:?} {a} -> {b}");
+            let top = mid.transform_vector3(Vec3::Y).normalize();
+            assert!(top.x > 0.1, "{weapon:?} top {top}");
+            // The slide's progress jumps to 1 as it starts; the pose does not.
+            assert!(close_poses(at(1.0), still), "{weapon:?} snaps in");
+            let mut last = at(1.0);
+            for step in 1..=100 {
+                let now = at(1.0 - step as f32 / 100.0);
+                let moved = (now.transform_point3(Vec3::ZERO) - last.transform_point3(Vec3::ZERO)).length();
+                assert!(moved < 0.003, "{weapon:?} jumps {moved} at {step}");
+                last = now;
+            }
+        }
+    }
+
+    #[test]
+    fn sights_up_win_over_the_sprint_and_slide_poses() {
+        for weapon in ALL_WEAPONS {
+            let aim = if layout(weapon).scoped() { SCOPE_HIDE } else { 1.0 };
+            let plain = held_pose(&moving(weapon, 0.0, 0.0, 0.0, aim), Sway::default(), 0.0);
+            for (sprint, slide) in [(1.0, 0.0), (0.0, 0.6), (0.5, 0.5)] {
+                let pose = held_pose(&moving(weapon, 0.0, sprint, slide, aim), Sway::default(), 0.0);
+                assert!(close_poses(pose, plain), "{weapon:?} sprint {sprint} slide {slide}");
+            }
+        }
+    }
+
+    fn close_poses(a: Mat4, b: Mat4) -> bool {
+        a.abs_diff_eq(b, 1e-5)
     }
 
     /// A player standing still with the sights at `aim`.

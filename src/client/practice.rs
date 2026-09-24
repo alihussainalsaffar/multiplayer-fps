@@ -100,6 +100,8 @@ pub struct MatchSetup {
     /// None: the mode's default.
     pub frag_limit: Option<u32>,
     pub time_limit_minutes: u32,
+    /// Seconds of warmup before the match goes live.
+    pub warmup_seconds: u32,
 }
 
 impl Default for MatchSetup {
@@ -113,6 +115,7 @@ impl Default for MatchSetup {
             skill: BotSkill::Normal,
             frag_limit: None,
             time_limit_minutes: 10,
+            warmup_seconds: 30,
         }
     }
 }
@@ -140,6 +143,8 @@ impl MatchSetup {
             self.skill.code().into(),
             "--time-limit".into(),
             self.time_limit_minutes.to_string(),
+            "--warmup".into(),
+            self.warmup_seconds.to_string(),
         ]);
         if let Some(frags) = self.frag_limit {
             args.extend(["--frag-limit".into(), frags.to_string()]);
@@ -173,6 +178,9 @@ impl MatchSetup {
             "bots" => self.bots = value.parse().ok().filter(|b| *b <= 15).unwrap_or(self.bots),
             "skill" => self.skill = BotSkill::from_code(value).unwrap_or(self.skill),
             "frags" => self.frag_limit = if value == "default" { None } else { value.parse().ok().or(self.frag_limit) },
+            "warmup" => {
+                self.warmup_seconds = value.parse().ok().filter(|s| (5..=120).contains(s)).unwrap_or(self.warmup_seconds)
+            }
             "minutes" => {
                 self.time_limit_minutes = value.parse().ok().filter(|m| (1..=60).contains(m)).unwrap_or(self.time_limit_minutes)
             }
@@ -189,7 +197,8 @@ impl MatchSetup {
         };
         text.push_str(&format!(
             "\n# the last match set up from the menu\nmatch.map = {map}\nmatch.seed = {}\nmatch.theme = {}\n\
-             match.mode = {}\nmatch.bots = {}\nmatch.skill = {}\nmatch.frags = {}\nmatch.minutes = {}\n",
+             match.mode = {}\nmatch.bots = {}\nmatch.skill = {}\nmatch.frags = {}\nmatch.minutes = {}\n\
+             match.warmup = {}\n",
             self.seed,
             self.theme.map_or("map", Theme::code),
             self.mode.code(),
@@ -197,6 +206,7 @@ impl MatchSetup {
             self.skill.code(),
             self.frag_limit.map_or("default".to_string(), |f| f.to_string()),
             self.time_limit_minutes,
+            self.warmup_seconds,
         ));
     }
 }
@@ -341,12 +351,13 @@ mod tests {
             skill: BotSkill::Hard,
             frag_limit: Some(30),
             time_limit_minutes: 15,
+            warmup_seconds: 45,
         };
         let args = setup.server_args(5000).join(" ");
         assert_eq!(
             args,
             "--port 5000 --arena large --seed 42 --theme neon --mode tdm --bots 7 --bot-skill hard \
-             --time-limit 15 --frag-limit 30"
+             --time-limit 15 --warmup 45 --frag-limit 30"
         );
         let file = MatchSetup {
             map: MapChoice::File(PathBuf::from("mazes/crypt.map")),
@@ -367,6 +378,7 @@ mod tests {
             skill: BotSkill::Easy,
             frag_limit: Some(7),
             time_limit_minutes: 20,
+            warmup_seconds: 60,
         };
         let mut text = String::new();
         setup.write_text(&mut text);

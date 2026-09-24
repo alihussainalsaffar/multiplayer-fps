@@ -8,6 +8,8 @@ use super::{COUNTDOWN, END_SCREEN, ROUND_PAUSE};
 
 /// A match needs someone to fight; bots count.
 const MIN_PLAYERS: usize = 2;
+/// A long warmup warns this many seconds before the match starts.
+const WARMUP_WARNING: f64 = 10.0;
 
 impl World {
     pub(super) fn update_match(&mut self, now: f64) {
@@ -15,15 +17,24 @@ impl World {
         match self.phase {
             MatchPhase::Warmup => match self.phase_end {
                 None if enough => {
-                    self.phase_end = Some(now + COUNTDOWN);
-                    self.log.push("phase: countdown".to_string());
-                    self.announce(format!("The match starts in {COUNTDOWN:.0} seconds"), now);
+                    let warmup = (self.config.warmup as f64).max(COUNTDOWN);
+                    self.phase_end = Some(now + warmup);
+                    self.warned = false;
+                    self.log.push(format!("phase: countdown ({warmup:.0} s warmup)"));
+                    self.announce(
+                        format!("Warmup: the match starts in {warmup:.0} seconds. Kills don't count yet"),
+                        now,
+                    );
                 }
                 Some(_) if !enough => {
                     self.phase_end = None;
                     self.announce("Waiting for more players".to_string(), now);
                 }
                 Some(end) if now >= end => self.start_live(now),
+                Some(end) if !self.warned && end - now <= WARMUP_WARNING && self.config.warmup as f64 > WARMUP_WARNING + 5.0 => {
+                    self.warned = true;
+                    self.announce(format!("{WARMUP_WARNING:.0} seconds to the match"), now);
+                }
                 _ => {}
             },
             MatchPhase::Live => {

@@ -7,8 +7,11 @@
 //! Keys: 1 play, 2 low health + reload, 3 dead, 4 scoreboard, 5 match over,
 //! 6 warmup, 7 chat, 8 medals + team chat + net graph, 9 legendary medal,
 //! jump and prone, 0 aiming down the sights (the crosshair fades), - the rail
-//! gun's scope (breath held, then winded). W next weapon, S stall, P spawn protection, F stats,
-//! N net graph, A play the next sound, M music on/off, hold H for this list.
+//! gun's scope (breath held, then winded), Y a long warmup (the banner, then
+//! the last ten seconds counted down), U spawn protection draining, I the
+//! gaits in the stance slot (sprint, slide, walk, crouched walk). W next
+//! weapon, S stall, P spawn protection, F stats, N net graph, A play the next
+//! sound, M music on/off, hold H for this list.
 //!
 //! `--shots DIR` walks every situation on a fixed clock, saves a PNG of each
 //! and exits, so screenshots are reproducible. `--tag -720p` appends to each
@@ -25,11 +28,13 @@ use mfps::client::state::{ClientState, FxEvent, RemotePlayer, RocketView};
 use mfps::client::stats::{Medal, Tally};
 use mfps::game::rng::Rng;
 use mfps::game::weapons::ALL_WEAPONS;
-use mfps::game::{GameMode, Map, MatchPhase, PickupKind, Stance, Team, Weapon};
+use mfps::game::{GameMode, Gait, Map, MatchPhase, PickupKind, Stance, Team, Weapon, SPAWN_PROTECTION};
 use mfps::protocol::{PlayerSnap, Shot, FLAG_ALIVE, FLAG_BOT};
 use mfps::rig::AnimState;
 
 const TITLE: &str = "HUD Preview";
+/// How long the long warmup scene's warmup runs.
+const WARMUP_SCENE: f32 = 16.0;
 
 fn arg_value(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -196,6 +201,9 @@ impl Sim {
         s.me.holding_breath = false;
         s.me.winded = 0.0;
         s.me.since_fire = 10.0;
+        s.me.gait = Gait::Run;
+        s.me.sprint = 0.0;
+        s.me.slide = 0.0;
         s.packet_loss = 0.0;
         self.net_graph = false;
         let mut me = s.scoreboard[0].clone();
@@ -234,6 +242,10 @@ impl Sim {
             6 => {
                 self.state.phase = MatchPhase::Warmup;
                 self.state.time_left = 8.0;
+            }
+            12 => {
+                self.state.phase = MatchPhase::Warmup;
+                self.state.time_left = WARMUP_SCENE;
             }
             8 => {
                 self.state.me.stance = Stance::Crouch;
@@ -551,6 +563,51 @@ impl Sim {
                     s.time_left = 300.0 - (cycle - 8.0);
                 }
             }
+            12 => {
+                let s = &mut self.state;
+                if first {
+                    fx.push(FxEvent::PhaseChanged { phase: MatchPhase::Warmup });
+                }
+                s.me.yaw = 0.2;
+                s.time_left = (WARMUP_SCENE - t).max(0.0);
+                if s.time_left <= 0.0 && s.phase == MatchPhase::Warmup {
+                    s.phase = MatchPhase::Live;
+                    s.time_left = 300.0;
+                    fx.push(FxEvent::PhaseChanged { phase: MatchPhase::Live });
+                }
+            }
+            13 => {
+                // Just spawned: protected for the full time, then not.
+                let s = &mut self.state;
+                if first {
+                    fx.push(FxEvent::Spawn {
+                        player: 1,
+                        x: s.me.x,
+                        y: s.me.y,
+                    });
+                }
+                s.me.yaw = 0.2 + t * 0.1;
+                s.me.protected = t < SPAWN_PROTECTION;
+            }
+            14 => {
+                // A second each: sprinting, sliding, walking, walking
+                // crouched, then round again.
+                let s = &mut self.state;
+                let k = t % 4.0;
+                s.me.yaw = 0.2;
+                s.me.speed = 1.0;
+                s.me.walk_phase = t * 12.0;
+                let (gait, stance) = match k as u32 {
+                    0 => (Gait::Sprint, Stance::Stand),
+                    1 => (Gait::Slide, Stance::Crouch),
+                    2 => (Gait::Walk, Stance::Stand),
+                    _ => (Gait::Walk, Stance::Crouch),
+                };
+                s.me.gait = gait;
+                s.me.stance = stance;
+                s.me.sprint = if gait == Gait::Sprint { (k * 6.0).min(1.0) } else { 0.0 };
+                s.me.slide = if gait == Gait::Slide { (1.0 - (k - 1.0) / 0.75).max(0.0) } else { 0.0 };
+            }
             7 => {
                 if first {
                     let lines: [(u32, &str); 5] = [
@@ -709,6 +766,15 @@ async fn main() {
         ("hud-match-over", 5, false, false, 1.0),
         ("hud-match-over-tdm", 5, true, false, 1.0),
         ("hud-warmup-countdown", 6, false, false, 5.6),
+        ("hud-warmup-banner", 12, false, false, 1.0),
+        ("hud-warmup-running", 12, false, false, 4.5),
+        ("hud-warmup-last-ten", 12, false, false, 9.3),
+        ("hud-protection-fresh", 13, false, false, 0.3),
+        ("hud-protection-draining", 13, false, false, 2.1),
+        ("hud-gait-sprint", 14, false, false, 0.6),
+        ("hud-gait-slide", 14, false, false, 1.3),
+        ("hud-gait-walk", 14, false, false, 2.5),
+        ("hud-gait-walk-crouched", 14, false, false, 3.5),
         ("hud-fight-banner", 6, false, false, 8.3),
         ("hud-chat", 7, false, false, 1.7),
         ("hud-stalled", 1, false, true, 2.5),
@@ -758,6 +824,9 @@ async fn main() {
                 (KeyCode::Key9, 9),
                 (KeyCode::Key0, 10),
                 (KeyCode::Minus, 11),
+                (KeyCode::Y, 12),
+                (KeyCode::U, 13),
+                (KeyCode::I, 14),
             ] {
                 if is_key_pressed(key) {
                     sim = Sim::new(tdm, scene);
@@ -826,7 +895,7 @@ async fn main() {
         draw_times.push(started.elapsed().as_secs_f32() * 1000.0);
 
         if !fixed && is_key_down(KeyCode::H) {
-            let help = "1 play  2 low+reload  3 dead  4 scores  5 over  6 warmup  7 chat  8 medals  9 godlike  0 ads  - scope | T tdm  W weapon  S stall  P protect  F stats  N net  A sound  M music";
+            let help = "1 play  2 low+reload  3 dead  4 scores  5 over  6 warmup  7 chat  8 medals  9 godlike  0 ads  - scope  Y warmup  U protect  I gaits | T tdm  W weapon  S stall  P protect  F stats  N net  A sound  M music";
             draw_rectangle(0.0, screen_height() - 30.0, screen_width(), 30.0, Color::new(0.0, 0.0, 0.0, 0.8));
             draw_text(help, 10.0, screen_height() - 10.0, 18.0, WHITE);
         }

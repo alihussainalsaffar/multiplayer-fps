@@ -16,6 +16,7 @@ const MODES: [GameMode; 3] = [GameMode::Deathmatch, GameMode::TeamDeathmatch, Ga
 const SKILLS: [BotSkill; 3] = [BotSkill::Easy, BotSkill::Normal, BotSkill::Hard];
 const FRAG_LIMITS: [Option<u32>; 8] = [None, Some(5), Some(10), Some(15), Some(20), Some(25), Some(30), Some(50)];
 const TIME_LIMITS: [u32; 7] = [3, 5, 10, 15, 20, 30, 60];
+const WARMUPS: [u32; 5] = [15, 30, 45, 60, 90];
 const MAX_BOTS: u32 = 15;
 const NAME_MAX: usize = 16;
 
@@ -155,6 +156,15 @@ impl SetupScreen {
         let (r, i) = next();
         if self.ui.cycler_row(r, i, "Time limit", &times, &mut time) {
             self.setup.time_limit_minutes = TIME_LIMITS[time];
+        }
+        let warmups: Vec<String> = WARMUPS.iter().map(|s| format!("{s} seconds")).collect();
+        let mut warmup = WARMUPS
+            .iter()
+            .position(|s| *s == self.setup.warmup_seconds)
+            .unwrap_or(1);
+        let (r, i) = next();
+        if self.ui.cycler_row(r, i, "Warmup", &warmups, &mut warmup) {
+            self.setup.warmup_seconds = WARMUPS[warmup];
         }
         // Name.
         let (r, i) = next();
@@ -352,6 +362,7 @@ mod tests {
         assert!(SKILLS.contains(&setup.skill));
         assert!(FRAG_LIMITS.contains(&setup.frag_limit));
         assert!(TIME_LIMITS.contains(&setup.time_limit_minutes));
+        assert!(WARMUPS.contains(&setup.warmup_seconds));
         assert!(setup.bots <= MAX_BOTS);
     }
 

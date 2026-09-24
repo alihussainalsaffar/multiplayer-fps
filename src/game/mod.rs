@@ -56,7 +56,12 @@ pub const ARMOR_PICKUP: i32 = 50;
 pub const RESPAWN_DELAY: f32 = 2.5;
 /// Seconds after spawning during which a player cannot be hurt. Ends early
 /// the moment they fire, so it cannot be used to walk up and shoot someone.
-pub const SPAWN_PROTECTION: f32 = 1.5;
+pub const SPAWN_PROTECTION: f32 = 3.0;
+/// Seconds to respawn during the warmup: it is practice, so straight back in.
+pub const WARMUP_RESPAWN_DELAY: f32 = 1.0;
+/// The warmup before a match, by default, and the range it may be set to.
+pub const DEFAULT_WARMUP: f32 = 30.0;
+pub const WARMUP_RANGE: (f32, f32) = (5.0, 120.0);
 
 /// Game modes the server can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,6 +237,62 @@ impl Stance {
     /// Only from your feet: nobody jumps out of a prone crawl.
     pub fn can_jump(self) -> bool {
         self != Stance::Prone
+    }
+}
+
+/// How fast a player is moving on their feet, on top of the stance: a
+/// silent walk, the normal run, a sprint, or a slide (a burst of speed at
+/// crouch height, started by crouching mid-sprint).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Gait {
+    Walk,
+    #[default]
+    Run,
+    Sprint,
+    Slide,
+}
+
+/// Share of the normal speed while walking (quiet: no footsteps).
+pub const WALK_SPEED: f32 = 0.5;
+/// Share of the normal speed while sprinting (standing, moving forward).
+pub const SPRINT_SPEED: f32 = 1.5;
+/// Share of the normal speed a slide starts at; it slows to crouch speed.
+pub const SLIDE_SPEED: f32 = 1.9;
+/// How long a slide lasts, and the wait before the next one.
+pub const SLIDE_TIME: f32 = 0.75;
+pub const SLIDE_COOLDOWN: f32 = 0.9;
+/// After a sprint the gun takes this long to come up before it can fire.
+pub const SPRINT_TO_FIRE: f32 = 0.18;
+
+impl Gait {
+    pub fn code(self) -> u8 {
+        match self {
+            Gait::Walk => 0,
+            Gait::Run => 1,
+            Gait::Sprint => 2,
+            Gait::Slide => 3,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Gait> {
+        match code {
+            0 => Some(Gait::Walk),
+            1 => Some(Gait::Run),
+            2 => Some(Gait::Sprint),
+            3 => Some(Gait::Slide),
+            _ => None,
+        }
+    }
+
+    /// The most this gait multiplies the stance's speed by (a slide at its
+    /// start; the server's movement check allows up to this).
+    pub fn top_speed(self) -> f32 {
+        match self {
+            Gait::Walk => WALK_SPEED,
+            Gait::Run => 1.0,
+            Gait::Sprint => SPRINT_SPEED,
+            Gait::Slide => SLIDE_SPEED,
+        }
     }
 }
 

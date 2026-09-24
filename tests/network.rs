@@ -272,6 +272,7 @@ fn movement_is_broadcast_and_stale_or_impossible_moves_are_refused() {
         stance: mfps::game::Stance::Stand,
         lift: 0.0,
         aim: false,
+        gait: mfps::game::Gait::Run,
         seq,
         x,
         y,
@@ -344,9 +345,9 @@ fn a_fire_is_broadcast_as_a_shot_and_a_hit_arrives_in_a_later_snapshot() {
     let shooter = join(&address, "shooter");
     let target = join(&address, "target");
 
-    // Spawn protection must run out first (1.5 s); the match is still in
-    // warmup then, where fights happen but do not score.
-    std::thread::sleep(Duration::from_millis(1700));
+    // Spawn protection must run out first; the match is still in warmup
+    // then, where fights happen but do not score.
+    std::thread::sleep(Duration::from_secs_f32(mfps::game::SPAWN_PROTECTION + 0.2));
     target.send(ClientMessage::Ping { stamp: 0, rtt: 0 });
     let snap = shooter.wait_for_snapshot(Duration::from_secs(3), |s| s.players.len() == 2);
     let me = shooter.me(&snap).unwrap();

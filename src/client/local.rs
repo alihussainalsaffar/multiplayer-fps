@@ -11,10 +11,13 @@ use macroquad::math::vec3;
 use super::input::{cycle_weapon, Intent};
 use super::net::Net;
 use super::state::{ClientState, FxEvent};
-use crate::game::movement::walk;
+use crate::game::movement::{slide, walk};
 use crate::game::projectile::THROW_INTERVAL;
 use crate::game::rng::Rng;
-use crate::game::{Stance, Weapon, GRAVITY, JUMP_VELOCITY, PLAYER_RADIUS, RESPAWN_DELAY};
+use crate::game::{
+    Gait, MatchPhase, Stance, Weapon, GRAVITY, JUMP_VELOCITY, MOVE_SPEED, PLAYER_RADIUS, RESPAWN_DELAY,
+    SLIDE_COOLDOWN, SLIDE_SPEED, SLIDE_TIME, SPRINT_SPEED, SPRINT_TO_FIRE, WALK_SPEED, WARMUP_RESPAWN_DELAY,
+};
 use crate::protocol::{ClientMessage, Shot, FLAG_PROTECTED, FLAG_RELOADING};
 
 /// Look limit up and down, radians. Matches what the server accepts.
@@ -63,6 +66,15 @@ pub struct LocalControl {
     /// offset already applied to the aim, so each frame adds only the change.
     sway_clock: f32,
     sway_offset: (f32, f32),
+    /// Sliding: seconds left, the direction (fixed when it starts), and the
+    /// wait before the next one.
+    slide_left: f32,
+    slide_dir: (f32, f32),
+    slide_cooldown: f32,
+    /// Crouch last frame: a slide starts on the press, not the hold.
+    was_crouching: bool,
+    /// When the last sprint ended: the gun takes a moment to come up.
+    sprint_ended: f32,
 }
 
 impl Default for LocalControl {
@@ -88,6 +100,11 @@ impl LocalControl {
             last_throw_at: f32::NEG_INFINITY,
             sway_clock: 0.0,
             sway_offset: (0.0, 0.0),
+            slide_left: 0.0,
+            slide_dir: (1.0, 0.0),
+            slide_cooldown: 0.0,
+            was_crouching: false,
+            sprint_ended: f32::NEG_INFINITY,
         }
     }
 
@@ -104,6 +121,10 @@ impl LocalControl {
         state.me.vertical_speed = 0.0;
         self.predicted_grenades = None;
         self.sway_offset = (0.0, 0.0);
+        self.slide_left = 0.0;
+        state.me.gait = Gait::Run;
+        state.me.sprint = 0.0;
+        state.me.slide = 0.0;
         state.me.aim = 0.0;
         state.me.sway = 0.0;
         state.me.breath = 1.0;
@@ -145,6 +166,7 @@ impl LocalControl {
         }
 
         self.body(state, intent, dt, fx);
+        self.gait(state, intent, dt, now);
         self.aim(state, intent, dt, now);
         self.sway(state, intent, dt);
         self.walk(state, intent, dt, fx);
@@ -160,7 +182,12 @@ impl LocalControl {
 
         let alive = snap.alive();
         if self.was_alive && !alive {
-            state.me.respawn_in = RESPAWN_DELAY;
+            // The warmup brings the dead straight back.
+            state.me.respawn_in = if state.phase == MatchPhase::Warmup {
+                WARMUP_RESPAWN_DELAY
+            } else {
+                RESPAWN_DELAY
+            };
             self.reload_started = None;
         }
         self.was_alive = alive;
@@ -237,6 +264,59 @@ impl LocalControl {
         }
         let target = me.stance.eye_height();
         me.eye_height += (target - me.eye_height) * (dt * STANCE_EASE).min(1.0);
+    }
+
+    /// Walk, run, sprint or slide. A sprint needs the player on their feet,
+    /// moving forward, not aiming and not shooting; crouching during one
+    /// starts a slide: a burst of speed in a fixed direction at crouch
+    /// height that eases off over SLIDE_TIME. Walking is half speed and
+    /// silent.
+    fn gait(&mut self, state: &mut ClientState, intent: &Intent, dt: f32, now: f32) {
+        let me = &mut state.me;
+        let crouch_pressed = intent.crouch && !self.was_crouching;
+        self.was_crouching = intent.crouch;
+        self.slide_cooldown = (self.slide_cooldown - dt).max(0.0);
+        let before = me.gait;
+
+        if self.slide_left > 0.0 {
+            self.slide_left -= dt;
+            // A jump or the end of it: back on the feet the stance says.
+            if self.slide_left <= 0.0 || intent.jump {
+                self.slide_left = 0.0;
+                self.slide_cooldown = SLIDE_COOLDOWN;
+            }
+        } else if crouch_pressed && me.gait == Gait::Sprint && self.slide_cooldown <= 0.0 && !me.airborne() {
+            self.slide_left = SLIDE_TIME;
+            // Along the way the sprint was going: forward, give or take strafe.
+            let (sin, cos) = me.yaw.sin_cos();
+            let (f, s) = (intent.forward.max(0.3), intent.strafe);
+            let (dx, dy) = (cos * f - sin * s, sin * f + cos * s);
+            let len = dx.hypot(dy).max(1e-3);
+            self.slide_dir = (dx / len, dy / len);
+        }
+
+        me.gait = if self.slide_left > 0.0 {
+            me.stance = Stance::Crouch;
+            Gait::Slide
+        } else if intent.sprint
+            && intent.forward > 0.3
+            && me.stance == Stance::Stand
+            && !intent.aim
+            && !intent.fire_held
+            && me.alive
+        {
+            Gait::Sprint
+        } else if intent.walk {
+            Gait::Walk
+        } else {
+            Gait::Run
+        };
+        if before == Gait::Sprint && me.gait != Gait::Sprint {
+            self.sprint_ended = now;
+        }
+        let sprinting = if me.gait == Gait::Sprint { 1.0 } else { 0.0 };
+        me.sprint += (sprinting - me.sprint) * (dt * 8.0).min(1.0);
+        me.slide = (self.slide_left / SLIDE_TIME).clamp(0.0, 1.0);
     }
 
     /// Aiming down the sights: held (or toggled) aim brings the sights up
@@ -322,17 +402,41 @@ impl LocalControl {
 
     fn walk(&mut self, state: &mut ClientState, intent: &Intent, dt: f32, fx: &mut Vec<FxEvent>) {
         let before = (state.me.x, state.me.y);
-        // Aiming slows the walk, by the weapon's own amount.
-        let ads = 1.0 + (state.me.weapon.spec().ads_move - 1.0) * state.me.aim;
-        let pace = state.me.stance.speed() * ads;
-        let (x, y) = walk(
-            &state.map.maze,
-            before,
-            state.me.yaw,
-            intent.forward * pace,
-            intent.strafe * pace,
-            dt,
-        );
+        let (x, y) = if state.me.gait == Gait::Slide {
+            // A slide goes where it started going, easing from SLIDE_SPEED
+            // down to crouch pace; the stick no longer steers.
+            let t = 1.0 - state.me.slide;
+            let pace = SLIDE_SPEED + (Stance::Crouch.speed() - SLIDE_SPEED) * t;
+            let step = MOVE_SPEED * pace * dt;
+            slide(
+                &state.map.maze,
+                before.0,
+                before.1,
+                self.slide_dir.0 * step,
+                self.slide_dir.1 * step,
+            )
+        } else {
+            // Aiming slows the walk, by the weapon's own amount; the gait
+            // walks, runs or sprints.
+            let ads = 1.0 + (state.me.weapon.spec().ads_move - 1.0) * state.me.aim;
+            let gait = match state.me.gait {
+                Gait::Walk => WALK_SPEED,
+                Gait::Sprint => SPRINT_SPEED,
+                _ => 1.0,
+            };
+            let pace = state.me.stance.speed() * ads * gait;
+            // The pace scales the time step, not the stick: `walk` caps the
+            // stick at full so diagonals are no faster, which would also cap
+            // a sprint.
+            walk(
+                &state.map.maze,
+                before,
+                state.me.yaw,
+                intent.forward,
+                intent.strafe,
+                dt * pace,
+            )
+        };
         // Other players are solid, as the server sees it: take as much of the
         // step as does not walk into someone (whole, then one axis at a time).
         let (x, y) = [(x, y), (x, before.1), (before.0, y), before]
@@ -351,8 +455,10 @@ impl LocalControl {
         };
         state.me.speed += (target - state.me.speed) * (dt * 10.0).min(1.0);
 
-        // Feet in the air make no sound.
-        self.step_distance += if state.me.airborne() { 0.0 } else { travelled };
+        // Feet in the air make no sound, and neither does walking (that is
+        // what it is for) or a slide.
+        let silent = state.me.airborne() || matches!(state.me.gait, Gait::Walk | Gait::Slide);
+        self.step_distance += if silent { 0.0 } else { travelled };
         if self.step_distance >= STRIDE {
             self.step_distance = 0.0;
             fx.push(FxEvent::Footstep {
@@ -407,7 +513,9 @@ impl LocalControl {
             intent.fire_pressed
         };
         let raised = self.raise_started.is_none_or(|at| now - at >= RAISE_TIME);
-        if !trigger || !raised || reloading || state.me.since_fire < spec.interval {
+        // Out of a sprint the gun has to come up first.
+        let ready = state.me.gait != Gait::Sprint && now - self.sprint_ended >= SPRINT_TO_FIRE;
+        if !trigger || !raised || !ready || reloading || state.me.since_fire < spec.interval {
             return;
         }
 
@@ -528,6 +636,7 @@ mod tests {
 
     fn setup(weapon: Weapon, mag: u32) -> (LocalControl, ClientState, Net) {
         let mut state = ClientState::new(1, GameMode::Deathmatch, Map::generated(1));
+        state.phase = MatchPhase::Live;
         state.my_snap = Some(snap(weapon, mag, 60));
         state.me.alive = true;
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -890,5 +999,101 @@ mod tests {
         run(&mut local, &mut state, &net, &Intent { aim: true, hold_breath: true, ..Default::default() }, 60);
         assert!(!state.me.holding_breath);
         assert_eq!(state.me.sway, 0.0);
+    }
+
+    /// Distance covered in `frames` of `intent` from a fixed spot in the
+    /// long open hall of level 1's first corridor... or wherever the test map
+    /// allows: measured straight, and put back afterwards.
+    fn covered(local: &mut LocalControl, state: &mut ClientState, net: &Net, intent: &Intent, frames: usize) -> f32 {
+        let start = (state.me.x, state.me.y);
+        run(local, state, net, intent, frames);
+        let d = (state.me.x - start.0).hypot(state.me.y - start.1);
+        (state.me.x, state.me.y) = start;
+        d
+    }
+
+    /// An empty 30x5 hall to run in, facing along it.
+    fn hall() -> (LocalControl, ClientState, Net) {
+        let (local, mut state, net) = setup(Weapon::Smg, 30);
+        let mut maze = crate::maze::Maze::solid(30, 5);
+        for y in 1..4 {
+            for x in 1..29 {
+                maze.set_wall(x, y, false);
+            }
+        }
+        state.map = Map::from_maze("hall", maze, crate::game::Theme::Classic);
+        (state.me.x, state.me.y, state.me.yaw) = (2.5, 2.5, 0.0);
+        (local, state, net)
+    }
+
+    #[test]
+    fn sprinting_is_faster_walking_slower_and_both_need_the_right_conditions() {
+        let (mut local, mut state, net) = hall();
+        let run_ = Intent { forward: 1.0, ..Default::default() };
+        let sprint = Intent { sprint: true, ..run_.clone() };
+        let walk = Intent { walk: true, ..run_.clone() };
+        let running = covered(&mut local, &mut state, &net, &run_, 30);
+        let sprinting = covered(&mut local, &mut state, &net, &sprint, 30);
+        assert_eq!(state.me.gait, Gait::Sprint);
+        let walking = covered(&mut local, &mut state, &net, &walk, 30);
+        assert_eq!(state.me.gait, Gait::Walk);
+        assert!((sprinting / running - SPRINT_SPEED).abs() < 0.1, "{sprinting} vs {running}");
+        assert!((walking / running - WALK_SPEED).abs() < 0.1, "{walking} vs {running}");
+        // No sprinting backwards, aimed, or crouched.
+        for bad in [
+            Intent { forward: -1.0, sprint: true, ..Default::default() },
+            Intent { sprint: true, aim: true, ..run_.clone() },
+        ] {
+            run(&mut local, &mut state, &net, &bad, 2);
+            assert_ne!(state.me.gait, Gait::Sprint, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn crouching_mid_sprint_slides_fast_then_slows_and_has_a_cooldown() {
+        let (mut local, mut state, net) = hall();
+        let sprint = Intent { forward: 1.0, sprint: true, ..Default::default() };
+        run(&mut local, &mut state, &net, &sprint, 20);
+        let start = state.me.x;
+        let slide = Intent { crouch: true, ..sprint.clone() };
+        run(&mut local, &mut state, &net, &slide, 1);
+        assert_eq!(state.me.gait, Gait::Slide);
+        assert_eq!(state.me.stance, Stance::Crouch);
+        // The first stretch is faster than a sprint...
+        run(&mut local, &mut state, &net, &slide, 9);
+        let early = (state.me.x - start) / (10.0 * 0.016);
+        assert!(early > MOVE_SPEED * SPRINT_SPEED, "slide start {early}");
+        // ...and it ends by itself.
+        run(&mut local, &mut state, &net, &slide, 60);
+        assert_ne!(state.me.gait, Gait::Slide);
+        // Straight into another is not allowed: stand, sprint, crouch again.
+        run(&mut local, &mut state, &net, &sprint, 3);
+        run(&mut local, &mut state, &net, &slide, 1);
+        assert_ne!(state.me.gait, Gait::Slide, "no slide during the cooldown");
+    }
+
+    #[test]
+    fn no_shot_leaves_a_sprint_and_walking_is_silent() {
+        let (mut local, mut state, net) = hall();
+        let sprint = Intent { forward: 1.0, sprint: true, ..Default::default() };
+        run(&mut local, &mut state, &net, &sprint, 10);
+        let mut fx = Vec::new();
+        let fire = Intent { fire_pressed: true, fire_held: true, ..sprint.clone() };
+        local.update(&mut state, &fire, 0.016, &net, &mut fx);
+        assert_eq!(shots(&fx), 0, "fired straight out of a sprint");
+        // Held a moment longer, the gun is up and fires.
+        for _ in 0..20 {
+            state.time += 0.016;
+            local.update(&mut state, &fire, 0.016, &net, &mut fx);
+        }
+        assert!(shots(&fx) > 0);
+
+        let walk = Intent { forward: 1.0, walk: true, ..Default::default() };
+        let mut fx = Vec::new();
+        for _ in 0..120 {
+            state.time += 0.016;
+            local.update(&mut state, &walk, 0.016, &net, &mut fx);
+        }
+        assert!(!fx.iter().any(|e| matches!(e, FxEvent::Footstep { .. })), "walking made a sound");
     }
 }

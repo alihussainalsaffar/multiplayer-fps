@@ -42,7 +42,7 @@ The game opens on the main menu:
   - **Look**: the map's own theme, or classic, facility, dungeon or neon.
   - **Mode**: deathmatch, team deathmatch or last man standing.
   - **Bots**: 0–15, and their skill.
-  - **Score to win** and **time limit**.
+  - **Score to win**, **time limit** and **warmup** (15–90 s: free play before the match, where kills don't count and respawns are quick and protected).
   - **Your name**: type to edit.
 
   **Start** runs a private server and puts you in the match. It remembers your choices for next time.
@@ -51,6 +51,12 @@ The game opens on the main menu:
   - **Host a game**: the same setup screen. **Host** runs the server on the standard port (`34254`), so others can join. The screen shows the address to give them, and the game also appears in their LAN list.
 - **Settings**: General (display, video, sound, HUD), Controls and Gamepad, where you rebind keys and buttons.
 - **Quit**
+
+Escape never closes the game from the main menu. Quit it with the **Quit**
+button or **Alt+F4**.
+
+**Music:** the main menu has its own theme, the pause menu another, and the
+match its own battle track, crossfading as you move between them.
 
 The pause menu (Esc or Start) has **Resume**, **Settings**, **Main menu** and
 **Quit game**. Main menu leaves the match and stops any server the menu
@@ -120,6 +126,8 @@ can't connect, allow UDP port `34254` through the firewall.
 | Aim down sights (hold; toggle in Settings) | right mouse button | LT |
 | Hold breath (steadies the railgun scope) | Left Shift | L3 (click left stick) |
 | Jump | Space | A |
+| Sprint (crouch while sprinting to slide) | Left Shift | L3 |
+| Walk quietly (no footsteps) | Left Alt | push the stick part way |
 | Crouch / prone | C or Left Ctrl / Z | B: tap to crouch, hold to go prone |
 | Frag grenade | G or middle mouse | RB |
 | Reload | R | X |
@@ -180,7 +188,7 @@ real server and connects **12 clients at once** over UDP.
 | Symptom | Fix |
 |---|---|
 | `cannot join ...: no answer from the server` | The server isn't running, the address or port is wrong, or a firewall is blocking UDP `34254`. |
-| `the server speaks protocol 3, this client 4` | Client and server come from different branches. Build both from this one. |
+| `the server speaks protocol 4, this client 5` | Client and server come from different branches. Build both from this one. |
 | `cannot bind UDP port` | A server is already on that port. Stop it or use `--port`. |
 | `the server is full` | 16 seats are taken, bots included. |
 | Low frame rate | You're running the debug build; add `--release`. Check the FPS cap under Settings → General. |

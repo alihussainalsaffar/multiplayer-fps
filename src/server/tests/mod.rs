@@ -1,6 +1,7 @@
 //! Unit tests for the socket-free world: fake addresses, explicit times.
 
 mod aiming;
+mod bot_team;
 mod bots;
 mod combat;
 mod grenades;
@@ -11,6 +12,7 @@ mod misc;
 mod movement;
 mod pickups;
 mod rockets;
+mod spawning;
 
 use std::net::SocketAddr;
 
@@ -60,6 +62,8 @@ pub fn config(mode: GameMode) -> Config {
         time_limit: 600.0,
         bot_skill: BotSkill::Normal,
         seed: 7,
+        // Tests want the match live quickly: just the countdown.
+        warmup: COUNTDOWN as f32,
     }
 }
 

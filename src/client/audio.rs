@@ -1,4 +1,4 @@
-//! Sound effects and music.
+//! Sound effects. (Music is the jukebox's, in `music`.)
 //!
 //! macroquad mixes by plain summation with no limiter and no panning, so the
 //! job here is mostly restraint: distance sets the volume, occlusion by walls
@@ -16,7 +16,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use macroquad::audio::{load_sound_from_bytes, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound};
+use macroquad::audio::{load_sound_from_bytes, play_sound, PlaySoundParams, Sound};
 use macroquad::file::load_file;
 use macroquad::math::Vec2;
 
@@ -226,7 +226,6 @@ pub enum SoundSource {
 struct Bank {
     sounds: Vec<Option<Sound>>,
     sources: Vec<SoundSource>,
-    music: Option<Sound>,
 }
 
 // Decoding (the music especially) takes a moment; a session that starts
@@ -410,11 +409,6 @@ pub struct Audio {
     recent_steps: Vec<(Vec2, f32)>,
     /// Seconds since load; the limiter's clock.
     clock: f32,
-    music_playing: bool,
-    /// Volume last sent to the mixer for the music.
-    music_sent: f32,
-    /// Phase-dependent music level, eased so changes are not abrupt.
-    music_level: f32,
     /// Last whole second announced by the countdown beep.
     last_count: i32,
     /// The local player's aim and breath last frame, to hear the changes.
@@ -443,9 +437,6 @@ impl Audio {
             last_step: 0,
             recent_steps: Vec::with_capacity(16),
             clock: 0.0,
-            music_playing: false,
-            music_sent: -1.0,
-            music_level: 1.0,
             last_count: -1,
             was_aiming: false,
             was_scoped: false,
@@ -459,8 +450,9 @@ impl Audio {
         ALL_SFX.iter().map(|&s| (s, self.bank.sources[s.index()])).collect()
     }
 
+    /// Is the match music on disk? (The jukebox in `music` plays it.)
     pub fn has_music(&self) -> bool {
-        self.bank.music.is_some()
+        std::path::Path::new("assets/music/battle.ogg").exists()
     }
 
     /// Play an effect at a volume (0..1, before the settings are applied).
@@ -631,26 +623,6 @@ impl Audio {
         }
 
         self.aim_sounds(state, settings);
-
-        // Music: full while playing, lower in warmup, lower still on the end
-        // screen, eased over about a second.
-        let target = match state.phase {
-            MatchPhase::Live => 1.0,
-            MatchPhase::Warmup => 0.75,
-            MatchPhase::Ended => 0.5,
-        };
-        self.music_level += (target - self.music_level) * (dt * 1.5).min(1.0);
-        if let Some(music) = &self.bank.music {
-            let volume = (settings.music() * self.music_level).clamp(0.0, 1.0);
-            if !self.music_playing {
-                play_sound(music, PlaySoundParams { looped: true, volume });
-                self.music_playing = true;
-                self.music_sent = volume;
-            } else if (volume - self.music_sent).abs() > 0.004 {
-                set_sound_volume(music, volume);
-                self.music_sent = volume;
-            }
-        }
     }
 }
 
@@ -678,18 +650,6 @@ impl Audio {
         }
         self.was_holding_breath = me.holding_breath;
         self.was_winded = winded;
-    }
-}
-
-impl Drop for Audio {
-    /// The music is a looping voice in the mixer; it would outlive the
-    /// session (and double up on the next one) if it were not stopped.
-    fn drop(&mut self) {
-        if self.music_playing {
-            if let Some(music) = &self.bank.music {
-                stop_sound(music);
-            }
-        }
     }
 }
 
@@ -724,8 +684,7 @@ async fn load_bank() -> Bank {
         }
     }
 
-    let music = load_sound_file("assets/music/battle.ogg").await;
-    Bank { sounds, sources, music }
+    Bank { sounds, sources }
 }
 
 #[cfg(test)]
@@ -852,7 +811,7 @@ mod tests {
                 assert!(looks_decodable(&bytes), "{path} rejected");
             }
         }
-        for path in ["assets/music/battle.ogg", "assets/music/menu.ogg"] {
+        for path in ["assets/music/battle.ogg", "assets/music/title.ogg", "assets/music/pause.ogg"] {
             if let Ok(bytes) = std::fs::read(path) {
                 assert!(looks_decodable(&bytes), "{path} rejected");
             }

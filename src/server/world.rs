@@ -19,7 +19,7 @@ use super::player::Player;
 use super::rockets::Rocket;
 use super::{
     Config, Outgoing, CHAT_INTERVAL, CHAT_MAX_CHARS, CLIENT_TIMEOUT, MAX_DT, MAX_PITCH,
-    NAME_MAX_CHARS, SNAPSHOT_INTERVAL, STANCE_GRACE,
+    NAME_MAX_CHARS, SNAPSHOT_INTERVAL,
 };
 
 /// Two players closer than this overlap: two body radii.
@@ -55,6 +55,8 @@ pub struct World {
     /// Last Man Standing: when the next round starts, between rounds.
     pub(super) round_restart: Option<f64>,
     pub(super) round: u32,
+    /// The warmup's "10 seconds to go" has been announced.
+    pub(super) warned: bool,
     pub(super) snapshot_seq: u32,
     pub(super) next_snapshot: f64,
     pub(super) last_tick: Option<f64>,
@@ -87,6 +89,7 @@ impl World {
             phase_end: None,
             round_restart: None,
             round: 0,
+            warned: false,
             snapshot_seq: 0,
             next_snapshot: 0.0,
             last_tick: None,
@@ -156,12 +159,16 @@ impl World {
                     stance,
                     lift,
                     aim,
+                    gait,
                 },
                 Some(id),
             ) => {
                 if let Some(player) = self.players.get_mut(&id) {
                     if player.alive {
                         player.set_aim(aim, now);
+                        // After the stance, which the gait depends on.
+                        player.set_stance(stance, now);
+                        player.set_gait(gait, now);
                     }
                 }
                 self.moved(id, seq, (x, y), (yaw, pitch), (stance, lift), now)
@@ -408,12 +415,8 @@ impl World {
         if maze.is_wall(x.floor() as i32, y.floor() as i32) || collides(maze, x, y) || blocked {
             return;
         }
-        // Just after a stance change the step may have been walked partly in
-        // the old one: allow the faster of the two for a moment.
-        let mut speed = stance.speed();
-        if now - player.stance_changed < STANCE_GRACE {
-            speed = speed.max(player.prev_stance.speed());
-        }
+        // Stance and gait, with a moment's grace after either changes.
+        let speed = player.speed_allowance(now);
         let elapsed = (now - player.moved_at) as f32;
         if !plausible_step_scaled((player.x, player.y), (x, y), elapsed, speed) {
             return;

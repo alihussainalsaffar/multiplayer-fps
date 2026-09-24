@@ -318,6 +318,7 @@ impl Net {
                 stance: me.stance,
                 lift: me.lift,
                 aim: me.aiming,
+                gait: me.gait,
             });
         }
         if self.last_ping.elapsed() >= PING_EVERY {

@@ -55,6 +55,9 @@ pub struct Config {
     pub bot_skill: BotSkill,
     /// Seeds shot patterns, spawn tie-breaks and bot brains.
     pub seed: u64,
+    /// Seconds of warmup before a match goes live (free play, kills don't
+    /// count, quick protected respawns). Never less than the countdown.
+    pub warmup: f32,
 }
 
 impl Config {
@@ -65,6 +68,7 @@ impl Config {
             time_limit: 600.0,
             bot_skill: BotSkill::Normal,
             seed: 0x5EED_CAFE,
+            warmup: crate::game::DEFAULT_WARMUP,
         }
     }
 }

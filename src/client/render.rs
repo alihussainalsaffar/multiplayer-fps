@@ -37,7 +37,7 @@ use batch::{billboard, rgba, ribbon, Batch};
 use library::{Library, Sprite};
 use shader::{Atmosphere, Materials, PointLight, MAX_LIGHTS};
 use viewmodel::{
-    aim_blend, angle_delta, camera_frame, held_pose, hidden, layout, lens, wobble, Sway,
+    aim_blend, angle_delta, camera_frame, gait_blends, held_pose, hidden, layout, lens, wobble, Sway,
     SWAY_LIMIT,
 };
 
@@ -57,6 +57,32 @@ fn append_lit(mesh: &mut Mesh, model: &Model, pose: Mat4, lit_pose: Mat4, squeez
             drawn.normal = n.extend(source.normal.w);
         }
     }
+}
+
+/// Widening of the field of view at a full sprint and as a slide starts,
+/// radians.
+const SPRINT_FOV: f32 = 6.0 * std::f32::consts::PI / 180.0;
+const SLIDE_FOV: f32 = 8.0 * std::f32::consts::PI / 180.0;
+/// How far the camera rolls over on a slide, radians.
+const SLIDE_ROLL: f32 = 3.5 * std::f32::consts::PI / 180.0;
+/// A landing at this falling speed (m/s) or faster dips the view fully ...
+const LANDING_HARD: f32 = 4.5;
+/// ... by this much.
+const LANDING_DIP: f32 = 0.03;
+
+/// How much wider than the hip field of view speed makes it right now,
+/// radians: a sprint's blend, plus a slide's kick, strongest as it starts
+/// and dying away with it.
+pub fn fov_kick(me: &crate::client::state::LocalPlayer) -> f32 {
+    SPRINT_FOV * me.sprint.clamp(0.0, 1.0) + SLIDE_FOV * me.slide.clamp(0.0, 1.0)
+}
+
+/// How far a landing has the eye dipped: down fast, back up slower.
+fn landing_dip((since, strength): (f32, f32)) -> f32 {
+    if since > 1.0 {
+        return 0.0;
+    }
+    LANDING_DIP * strength * (1.0 - (-since * 40.0).exp()) * (-since * 7.0).exp()
 }
 
 /// The colour everything takes in the 1974 view: phosphor green.
@@ -131,6 +157,13 @@ pub struct Renderer {
     last_time: f32,
     /// When the local player died, for the death camera.
     died_at: Option<f32>,
+    /// The field of view's widening for speed, radians, eased.
+    fov_kick: f32,
+    /// A landing's dip: seconds since the feet came down and how hard (0..1),
+    /// and what the fall looked like the frame before.
+    landing: (f32, f32),
+    last_lift: f32,
+    last_fall_speed: f32,
     theme: Theme,
 }
 
@@ -171,6 +204,10 @@ impl Renderer {
             last_pitch: 0.0,
             last_time: 0.0,
             died_at: None,
+            fov_kick: 0.0,
+            landing: (10.0, 0.0),
+            last_lift: 0.0,
+            last_fall_speed: 0.0,
             theme: map.theme,
         }
     }
@@ -208,11 +245,18 @@ impl Renderer {
         let mut yaw = me.yaw;
         let mut pitch = me.pitch;
         let mut roll = 0.0;
+        let (sprint, slide) = gait_blends(me);
+        self.update_landing(me, dt);
         if me.alive {
             self.died_at = None;
-            let s = me.speed.clamp(0.0, 1.0);
+            // The head bobs with the stride, harder at a sprint, not at
+            // all on a slide.
+            let s = me.speed.clamp(0.0, 1.0) * (1.0 + 0.7 * sprint) * (1.0 - slide);
             eye.y -= me.walk_phase.sin().powi(2) * 0.009 * s;
             roll += me.walk_phase.sin() * 0.004 * s;
+            // Leaning back onto one hip on a slide.
+            roll -= SLIDE_ROLL * slide;
+            eye.y -= landing_dip(self.landing);
         } else {
             let since = t - *self.died_at.get_or_insert(t);
             let fall = (since / 0.6).clamp(0.0, 1.0);
@@ -242,7 +286,17 @@ impl Renderer {
         // Aiming down the sights narrows the view by the weapon's zoom. The
         // world, the 1974 vectors and every screen-constant line width take
         // the narrowed angle; the viewmodel undoes it (`viewmodel::lens`).
-        let fovy = me.zoomed_fov(settings.fov.to_radians());
+        //
+        // Speed widens it: a little at a sprint, more as a slide kicks off,
+        // eased, and only at the hip. The kick widens the hip field of view
+        // and the zoom then narrows that, so aimed the view is exactly the
+        // weapon's magnification of whatever the hip view is.
+        let kick = if me.alive { fov_kick(me) } else { 0.0 };
+        // Quick to widen, slower to settle back.
+        let rate = if kick > self.fov_kick { 18.0 } else { 7.0 };
+        self.fov_kick += (kick - self.fov_kick) * (1.0 - (-dt * rate).exp());
+        let hip_fov = settings.fov.to_radians() + self.fov_kick * (1.0 - aim_blend(me));
+        let fovy = me.zoomed_fov(hip_fov);
         let reach = if classic { 40.0 } else { pal.fog_end + 1.0 };
         clear_background(pal.clear);
         set_camera(&Camera3D {
@@ -344,6 +398,21 @@ impl Renderer {
         }
         gl_use_default_material();
         set_default_camera();
+    }
+
+    /// Notice the feet coming down from a jump or a fall, and how fast.
+    fn update_landing(&mut self, me: &crate::client::state::LocalPlayer, dt: f32) {
+        let airborne = self.last_lift > 0.0;
+        if airborne && me.lift <= 0.0 && me.alive {
+            self.landing = (0.0, (self.last_fall_speed / LANDING_HARD).clamp(0.15, 1.0));
+        } else {
+            self.landing.0 += dt;
+        }
+        self.last_lift = me.lift;
+        // The speed going down, as last seen in the air.
+        if me.lift > 0.0 {
+            self.last_fall_speed = (-me.vertical_speed).max(0.0);
+        }
     }
 
     /// The gun trails a fast turn and settles back: sway follows the turn
@@ -574,5 +643,40 @@ impl Renderer {
             // The vector view has nothing to light.
             self.chosen.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::state::LocalPlayer;
+
+    #[test]
+    fn speed_widens_the_view_a_sprint_a_little_and_a_slide_start_more() {
+        let mut me = LocalPlayer::new(1.5, 1.5);
+        assert_eq!(fov_kick(&me), 0.0);
+        me.sprint = 1.0;
+        let sprint = fov_kick(&me).to_degrees();
+        assert!((sprint - 6.0).abs() < 0.01, "sprint kick {sprint}");
+        me.sprint = 0.0;
+        me.slide = 1.0;
+        let start = fov_kick(&me).to_degrees();
+        me.slide = 0.3;
+        let late = fov_kick(&me).to_degrees();
+        assert!((start - 8.0).abs() < 0.01 && late < start * 0.5, "slide kick {start} then {late}");
+    }
+
+    #[test]
+    fn a_landing_dips_the_eye_quickly_and_brings_it_back() {
+        let dip = |since: f32| landing_dip((since, 1.0));
+        assert!(dip(0.0).abs() < 1e-6, "no jump at the moment of landing");
+        let (lo, t) = (0..100)
+            .map(|k| (dip(k as f32 * 0.01), k as f32 * 0.01))
+            .fold((0.0, 0.0), |best, x| if x.0 > best.0 { x } else { best });
+        assert!(lo > 0.012 && lo <= LANDING_DIP, "dips {lo}");
+        assert!(t < 0.15, "deepest at {t} s");
+        assert!(dip(0.8) < 0.002 && dip(2.0) == 0.0);
+        // Softer landings dip less.
+        assert!(landing_dip((t, 0.3)) < lo * 0.5);
     }
 }

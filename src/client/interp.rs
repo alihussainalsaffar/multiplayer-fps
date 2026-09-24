@@ -14,7 +14,7 @@ use macroquad::math::vec3;
 use super::state::{ClientState, FxEvent, RemotePlayer, RocketView};
 use crate::game::weapons::{aim_dir, Weapon};
 use crate::game::{Stance, MOVE_SPEED};
-use crate::protocol::{PlayerSnap, ProjectileKind, Snapshot, FLAG_AIMING};
+use crate::protocol::{PlayerSnap, ProjectileKind, Snapshot, FLAG_AIMING, FLAG_SLIDING, FLAG_SPRINTING, FLAG_WALKING};
 use crate::rig::AnimState;
 
 /// How far in the past other players are drawn. Two snapshot intervals plus
@@ -38,6 +38,8 @@ struct Track {
     crouch: f32,
     prone: f32,
     aim: f32,
+    sprint: f32,
+    slide: f32,
     last: Option<(f32, f32)>,
     step_distance: f32,
 }
@@ -158,13 +160,19 @@ impl Interp {
             let aiming = newer.alive() && newer.flags & FLAG_AIMING != 0;
             let aim_step = dt / newer.weapon.spec().ads_time.max(0.05);
             track.aim = if aiming { (track.aim + aim_step).min(1.0) } else { (track.aim - aim_step).max(0.0) };
+            // Into and out of a sprint or a slide over about a tenth of a second.
+            let gait_ease = (dt * 9.0).min(1.0);
+            let flag = |bit: u8| if newer.alive() && newer.flags & bit != 0 { 1.0 } else { 0.0 };
+            track.sprint += (flag(FLAG_SPRINTING) - track.sprint) * gait_ease;
+            track.slide += (flag(FLAG_SLIDING) - track.slide) * gait_ease;
             let lift = lerp(older.lift, newer.lift, t).max(0.0);
             track.death = if newer.alive() {
                 0.0
             } else {
                 (track.death + dt * 2.2).min(1.0)
             };
-            if newer.alive() {
+            // Walking is silent, and a slide is a scrape, not steps.
+            if newer.alive() && newer.flags & (FLAG_WALKING | FLAG_SLIDING) == 0 {
                 track.step_distance += moved;
                 if track.step_distance >= STRIDE {
                     track.step_distance = 0.0;
@@ -193,6 +201,8 @@ impl Interp {
                     prone: track.prone,
                     lift,
                     aim: track.aim,
+                    sprint: track.sprint,
+                    slide: track.slide,
                 },
             });
         }

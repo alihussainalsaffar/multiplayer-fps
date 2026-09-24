@@ -90,6 +90,9 @@ pub struct Intent {
     pub aim: bool,
     /// Hold breath to steady a scope (held).
     pub hold_breath: bool,
+    /// Sprint held (crouching mid-sprint slides), and walk held (quiet).
+    pub sprint: bool,
+    pub walk: bool,
     /// A quick-chat preset chosen this frame (send it like `chat`).
     pub quick_chat: Option<String>,
     /// The look this frame came from a stick: aim assist and button prompts
@@ -338,6 +341,8 @@ impl Input {
         intent.jump = ctx.pressed(Action::Jump);
         intent.throw_grenade = ctx.pressed(Action::ThrowGrenade);
         intent.hold_breath = ctx.down(Action::HoldBreath);
+        intent.sprint = ctx.down(Action::Sprint);
+        intent.walk = ctx.down(Action::Walk);
         intent.aim = if settings.aim_toggle {
             if ctx.pressed(Action::AimDownSights) {
                 self.aim_toggled = !self.aim_toggled;

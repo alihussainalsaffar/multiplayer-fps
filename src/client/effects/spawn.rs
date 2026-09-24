@@ -10,6 +10,7 @@ use super::{
     Particle, ParticleKind, Tracer,
 };
 use crate::client::state::ClientState;
+use crate::game::weapons::aim_dir;
 use crate::game::{PickupKind, Weapon};
 use crate::protocol::ProjectileKind;
 
@@ -473,6 +474,7 @@ impl Effects {
                 let life = self.dice.range(0.35, 0.6);
                 self.fire_particle(at + jitter, vel, size, life);
             }
+            self.slide_dust(state);
             for (spot, &up) in state.map.pickups.iter().zip(&state.pickups) {
                 if !up || self.dice.next() > 0.25 {
                     continue;
@@ -500,6 +502,73 @@ impl Effects {
                 });
             }
         }
+    }
+}
+
+/// Dust thrown up by a sliding player, per emitter tick: this player's
+/// (while the slide is strong enough to raise any) and everyone else's in
+/// reach.
+const DUST_REACH: f32 = 14.0;
+
+impl Effects {
+    fn slide_dust(&mut self, state: &ClientState) {
+        let me = &state.me;
+        if me.alive && me.slide > 0.08 {
+            // One's own feet are out in front and low, under the view: throw
+            // the dust ahead and out to the sides so it rises into the
+            // bottom of the screen, carried along with the slide a while.
+            let forward = aim_dir(me.yaw, 0.0);
+            let side = vec3(-forward.z, 0.0, forward.x);
+            let strength = me.slide.min(1.0);
+            for k in 0..2 {
+                let out = if k == 0 { -1.0 } else { 1.0 };
+                let at = vec3(me.x, 0.02, me.y)
+                    + forward * self.dice.range(0.55, 0.8)
+                    + side * out * self.dice.range(0.05, 0.2);
+                let vel = forward * self.dice.range(1.5, 3.5) * strength
+                    + side * out * self.dice.range(0.2, 0.7)
+                    + Vec3::Y * self.dice.range(0.15, 0.45);
+                self.dust(at, vel, 0.05, 0.22, 0.30 * strength);
+            }
+        }
+        let eye = me.eye();
+        for r in &state.remotes {
+            let slide = r.anim.slide;
+            if slide < 0.25 || !r.snap.alive() {
+                continue;
+            }
+            let feet = vec3(r.x, 0.02, r.y);
+            if (feet - eye).length_squared() > DUST_REACH * DUST_REACH {
+                continue;
+            }
+            let forward = aim_dir(r.yaw, 0.0);
+            let side = vec3(-forward.z, 0.0, forward.x);
+            // Off the leading heel and the hip it rides on.
+            let at = feet + forward * self.dice.range(-0.05, 0.3) + side * self.dice.range(-0.1, 0.1);
+            let vel = forward * self.dice.range(0.3, 1.2)
+                + side * self.dice.range(-0.5, 0.5)
+                + Vec3::Y * self.dice.range(0.2, 0.5);
+            self.dust(at, vel, 0.06, 0.26, 0.38 * slide);
+        }
+    }
+
+    /// One puff of floor dust.
+    fn dust(&mut self, at: Vec3, vel: Vec3, size: f32, grow: f32, alpha: f32) {
+        let shade = self.dice.range(0.9, 1.1);
+        let (r, g, b) = (0.62 * shade, 0.57 * shade, 0.5 * shade);
+        self.particles.push(Particle {
+            pos: at,
+            vel,
+            age: 0.0,
+            life: self.dice.range(0.45, 0.8),
+            size: (size, grow),
+            color: ([r, g, b, alpha], [r, g, b, 0.0]),
+            gravity: 0.25,
+            drag: 3.0,
+            kind: ParticleKind::Smoke,
+            angle: self.dice.range(0.0, TAU),
+            spin: self.dice.range(-1.5, 1.5),
+        });
     }
 }
 

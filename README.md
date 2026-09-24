@@ -74,14 +74,27 @@ Enter Name: alice
   - The server times the aim-in itself, so the tighter spread can't be faked.
   - Other players (bots included) visibly raise their guns when they aim.
 - **Frag grenades** (G / RB). They arc, bounce off walls and go off after 2.4 s. You carry up to 4, and ammo pickups give one more.
-- **Jump, crouch and prone.** Crouching moves at 55% speed and prone at 28%; both make you a smaller target. The camera eases between heights, and other players visibly crouch, crawl and jump.
-- Health, mega health (overheal to 150) and armour (absorbs two thirds of damage), weapon and ammo pickups, and spawn protection.
+- **Walk, run, sprint, slide, jump, crouch and prone:**
+  - **Sprint** (Shift / L3) is 1.5× speed, standing and moving forward. You can't shoot mid-sprint, and the gun takes a moment to come up.
+  - **Crouch while sprinting to slide:** a burst of speed at crouch height (and hitbox) that eases off over 0.75 s, then a short cooldown.
+  - **Walk** (Alt) is half speed and **silent**: nobody hears your footsteps.
+  - Crouching moves at 55% speed and prone at 28%; both make you a smaller target.
+  - The server checks every speed, so none of it can be faked.
+  - Other players visibly sprint, slide, crouch, crawl and jump.
+- Health, mega health (overheal to 150) and armour (absorbs two thirds of damage), weapon and ammo pickups.
+- **Fair spawns:**
+  - **Spawn protection** lasts 3 s and ends the moment you fire.
+  - You never come back in an enemy's sight or next to one if there is any other choice.
+  - In team modes you spawn on your team's side.
+  - The pick is random among the safe spots, so spawns can't be camped.
 - **Modes**:
   - Deathmatch
   - Team Deathmatch
   - Last Man Standing (in rounds)
 
-  Each mode has a frag limit and a time limit, a warmup countdown and a results screen.
+  Each mode has a frag limit, a time limit and a results screen.
+- **Warmup** before every match: 30 s by default (15–90 s in match setup, `--warmup` on the server). Fight freely while everyone arrives; kills don't count, respawns are quick and protected, and the countdown is announced.
+- **Smarter bots:** they spread over the map instead of bunching up. In team modes they take roles (flanker, holder, roamer) and don't all chase the same enemy. They sprint, slide and walk like players.
 
 **The world**
 - Themed 3D levels: **facility**, **dungeon**, **neon**, and **classic** (the 1974 green vector look, also on F1 at any time). Each theme has its own textures, fog, lights and props.
@@ -121,6 +134,8 @@ Enter Name: alice
 | Aim down sights | right mouse button | LT |
 | Hold breath (scoped) | Left Shift | L3 (click left stick) |
 | Jump | Space | A |
+| Sprint (crouch while sprinting to slide) | Left Shift | L3 |
+| Walk quietly | Left Alt | push the stick part way |
 | Crouch / prone | C or Left Ctrl / Z | B: tap to crouch, hold to go prone |
 | Grenade | G or middle mouse | RB |
 | Reload | R | X |
@@ -182,14 +197,14 @@ cargo run --release --bin server -- --maze mazes/custom.map
 
 `--help` lists every key.
 
-## Protocol (version 4)
+## Protocol (version 5)
 
 One plain-text message per UDP datagram, readable in any packet capture.
 
 | Direction | Message | Meaning |
 |---|---|---|
 | C→S | `JOIN name skin` | Ask to join |
-| C→S | `POS seq x y yaw pitch stance lift aim` | Where I am, 30/s. The server drops stale sequence numbers, walls, speeds that are too fast, and moves into other players. |
+| C→S | `POS seq x y yaw pitch stance lift aim gait` | Where I am, 30/s. The server drops stale sequence numbers, walls, speeds that are too fast, and moves into other players. |
 | C→S | `FIRE yaw pitch view` | Trigger pulled. `view` = the server time my screen showed, for lag compensation. |
 | C→S | `THROW yaw pitch` | Frag grenade |
 | C→S | `SWITCH w`, `RELOAD`, `CHAT team text`, `PING stamp rtt`, `DISCOVER`, `BYE` | |

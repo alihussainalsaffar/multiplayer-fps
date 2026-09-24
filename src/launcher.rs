@@ -142,6 +142,11 @@ pub async fn run(history: &mut History) -> Option<Launch> {
     let mut scanner = LanScanner::new();
 
     loop {
+        // The menus' music carries on here; closing the window quits.
+        crate::client::music::update(get_frame_time());
+        if is_quit_requested() {
+            std::process::exit(0);
+        }
         if is_key_pressed(KeyCode::Escape) {
             return None;
         }

@@ -7,7 +7,7 @@ use super::model::*;
 use super::style::*;
 use super::Hud;
 use crate::client::state::ClientState;
-use crate::game::Stance;
+use crate::game::{Gait, Stance};
 
 /// Design-pixel sizes shared with the panels they sit beside.
 pub(super) const BOTTOM_PANEL_H: f32 = 72.0;
@@ -93,24 +93,33 @@ impl Hud {
         let w = ui.px(STANCE_SLOT_W);
         let x = ui.margin + ui.px(VITALS_PANEL_W) + ui.px(SIDE_GAP);
         let y = ui.sh - ui.margin - h;
-        let airborne = state.me.airborne();
-        let stance = state.me.stance;
-        // Quiet while standing on the ground, which is most of the time.
-        panel(x, y, w, h, if stance == Stance::Stand && !airborne { 0.55 } else { 0.9 });
-        let color = if airborne {
+        let me = &state.me;
+        let airborne = me.airborne();
+        let stance = me.stance;
+        let gait = me.gait;
+        let fast = matches!(gait, Gait::Sprint | Gait::Slide);
+        // Quiet while running upright on the ground, which is most of the
+        // time; lit up for anything else.
+        let usual = stance == Stance::Stand && !airborne && gait == Gait::Run;
+        panel(x, y, w, h, if usual { 0.55 } else { 0.9 });
+        let color = if airborne || fast {
             ACCENT
-        } else if stance == Stance::Stand {
+        } else if usual {
             alpha(DIM, 0.75)
         } else {
             INK
         };
         let floor = y + h - ui.px(14.0);
         let s = ui.px(42.0);
-        let lift = if airborne { (state.me.lift * ui.px(18.0)).clamp(ui.px(2.0), ui.px(7.0)) } else { 0.0 };
+        let lift = if airborne { (me.lift * ui.px(18.0)).clamp(ui.px(2.0), ui.px(7.0)) } else { 0.0 };
         // The floor, and a shadow that shrinks as the figure rises.
         let fw = ui.px(11.0) * (1.0 - lift / ui.px(14.0));
         draw_line(x + w * 0.5 - fw, floor + ui.px(3.0), x + w * 0.5 + fw, floor + ui.px(3.0), ui.px(2.0), alpha(color, 0.35));
-        icon_stance(stance, x + w * 0.5, floor - lift, s, color);
+        icon_gait(gait, stance, x + w * 0.5, floor - lift, s, color);
+        if gait == Gait::Walk {
+            // Walking is silent: say so over the figure's shoulder.
+            icon_quiet(x + w - ui.px(9.0), y + ui.px(9.0), ui.px(10.0), alpha(GOOD, 0.9));
+        }
     }
 
     /// Where the kill feed starts: under the net graph while it is shown.

@@ -96,6 +96,8 @@ fn default_keys() -> [[Option<KeyInput>; 2]; ACTION_COUNT] {
     set(Jump, key(K::Space), None);
     set(Crouch, key(K::C), key(K::LeftControl));
     set(Prone, key(K::Z), None);
+    set(Sprint, key(K::LeftShift), None);
+    set(Walk, key(K::LeftAlt), None);
     set(Fire, Some(KeyInput::Mouse(Mouse::Left)), None);
     set(AimDownSights, Some(KeyInput::Mouse(Mouse::Right)), None);
     set(HoldBreath, key(K::LeftShift), None);
@@ -135,7 +137,9 @@ fn default_pad() -> [Option<PadInput>; ACTION_COUNT] {
         // right, grenade on the right bumper, weapon swap on Y.
         (Fire, P::RightTrigger),
         (AimDownSights, P::LeftTrigger),
-        // Clicking the left stick, as in most shooters.
+        // Clicking the left stick, as in most shooters: sprint, and hold
+        // breath while scoped (the same button, as in most shooters too).
+        (Sprint, P::LeftStick),
         (HoldBreath, P::LeftStick),
         (ThrowGrenade, P::RightBumper),
         (Reload, P::West),
@@ -157,10 +161,18 @@ fn default_pad() -> [Option<PadInput>; ACTION_COUNT] {
 /// never rebind themselves out of the menus.
 pub const PAUSE_KEY: KeyInput = KeyInput::Key(KeyCode::Escape);
 
-/// Crouch and prone may share one input: it becomes tap-for-crouch,
-/// hold-for-prone instead of a conflict.
+/// Pairs of actions that may share one input instead of conflicting:
+/// crouch and prone (tap for crouch, hold for prone), and sprint and hold
+/// breath (nobody sprints with a scope up, so the key means the one that
+/// makes sense at the time).
 fn stance_pair(a: Action, b: Action) -> bool {
-    matches!((a, b), (Action::Crouch, Action::Prone) | (Action::Prone, Action::Crouch))
+    matches!(
+        (a, b),
+        (Action::Crouch, Action::Prone)
+            | (Action::Prone, Action::Crouch)
+            | (Action::Sprint, Action::HoldBreath)
+            | (Action::HoldBreath, Action::Sprint)
+    )
 }
 
 impl Bindings {
@@ -368,10 +380,12 @@ mod tests {
     use super::*;
 
     /// Actions a pad does not get by default: slots are reached by cycling
-    /// (Y and LB, so "last weapon" has no button of its own), chat needs a
-    /// keyboard, and the display toggles are PC conveniences.
-    const KEYBOARD_ONLY: [Action; 9] = [
+    /// (Y and LB, so "last weapon" has no button of its own), a stick
+    /// pushed part way already walks, chat needs a keyboard, and the display
+    /// toggles are PC conveniences.
+    const KEYBOARD_ONLY: [Action; 10] = [
         Action::LastWeapon,
+        Action::Walk,
         Action::Weapon1,
         Action::Weapon2,
         Action::Weapon3,

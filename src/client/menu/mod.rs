@@ -230,7 +230,7 @@ impl MainMenu {
         }
         self.ui.end();
         // B on the title screen points at Quit rather than quitting at once.
-        if nav.back && nav.device == Device::Gamepad && !is_key_pressed(KeyCode::Escape) {
+        if nav.back && nav.device == Device::Gamepad {
             self.ui.set_focus(MAIN_ITEMS.len() - 1);
         }
 
@@ -239,15 +239,14 @@ impl MainMenu {
                 let style = gamepad::active_name().map_or(PadStyle::Xbox, |n| gamepad::style_for_name(&n));
                 format!("D-pad or stick to choose   {} to select", PadInput::South.label(style))
             }
-            Device::KeyboardMouse => "Arrows or mouse to choose   ·   F11 fullscreen   ·   Esc quits".to_string(),
+            Device::KeyboardMouse => "Arrows or mouse to choose   ·   F11 fullscreen   ·   Alt+F4 quits".to_string(),
         };
         text_centered(&hint, screen_width() / 2.0, screen_height() - 24.0, 16.0, DIM);
         pad_line(screen_height() - 50.0);
         pad_toast();
 
-        if is_key_pressed(KeyCode::Escape) {
-            return Some(MainChoice::Quit);
-        }
+        // Escape does nothing here on purpose: the title screen is where the
+        // game rests, and leaving it takes a deliberate Quit (or Alt+F4).
         match choice {
             Some(0) => Some(MainChoice::PlayBots),
             Some(1) => Some(MainChoice::Multiplayer),

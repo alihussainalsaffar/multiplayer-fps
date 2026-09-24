@@ -1,4 +1,4 @@
-//! The UDP wire protocol, version 4: one plain-text message per datagram.
+//! The UDP wire protocol, version 5: one plain-text message per datagram.
 //!
 //! Text rather than binary on purpose: every packet can be read by eye in a
 //! capture, which made the protocol easy to build and is easy to audit. Fields
@@ -7,11 +7,12 @@
 //!
 //! Client -> server
 //!   JOIN name skin              ask to join
-//!   POS seq x y yaw pitch stance lift aim
+//!   POS seq x y yaw pitch stance lift aim gait
 //!                               where I am; seq lets the server drop stale
 //!                               ones, stance 0/1/2 stand/crouch/prone, lift
 //!                               how high off the floor a jump has me, aim 1
-//!                               while I hold aim-down-sights
+//!                               while I hold aim-down-sights, gait 0/1/2/3
+//!                               walk/run/sprint/slide
 //!   FIRE yaw pitch view         I pulled the trigger aiming here, seeing the
 //!                               world as it was at server time `view` (ms),
 //!                               so the server can rewind for lag compensation
@@ -39,11 +40,11 @@
 //! still delivers them; the client drops repeats by event id.
 
 use crate::game::map::{escape, unescape};
-use crate::game::{GameMode, Map, MatchPhase, Stance, Team, Weapon};
+use crate::game::{GameMode, Gait, Map, MatchPhase, Stance, Team, Weapon};
 
 pub const DEFAULT_PORT: u16 = 34254;
 pub const MAX_PLAYERS: usize = 16;
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// `PlayerSnap::flags` bits.
 pub const FLAG_ALIVE: u8 = 1;
@@ -52,6 +53,10 @@ pub const FLAG_PROTECTED: u8 = 4;
 pub const FLAG_BOT: u8 = 8;
 /// Holding aim-down-sights (the sights may still be coming up).
 pub const FLAG_AIMING: u8 = 16;
+/// Sprinting, sliding, or walking quietly (no footsteps are heard).
+pub const FLAG_SPRINTING: u8 = 32;
+pub const FLAG_SLIDING: u8 = 64;
+pub const FLAG_WALKING: u8 = 128;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientMessage {
@@ -67,6 +72,9 @@ pub enum ClientMessage {
         lift: f32,
         /// Holding aim-down-sights. The server times the aim-in itself.
         aim: bool,
+        /// Walking, running, sprinting or sliding: sets the speed the
+        /// server's movement check allows.
+        gait: Gait,
     },
     /// `view_ms` is the server time the shooter's screen showed when they
     /// fired (their interpolation point), for lag compensation.
@@ -323,15 +331,17 @@ impl ClientMessage {
                 stance,
                 lift,
                 aim,
+                gait,
             } => format!(
-                "POS {seq} {} {} {} {} {} {} {}",
+                "POS {seq} {} {} {} {} {} {} {} {}",
                 num(*x),
                 num(*y),
                 num(*yaw),
                 num(*pitch),
                 stance.code(),
                 num(*lift),
-                flag(*aim)
+                flag(*aim),
+                gait.code()
             ),
             ClientMessage::Fire {
                 yaw,
@@ -372,6 +382,7 @@ impl ClientMessage {
                 stance: Stance::from_code(words.next()?.parse().ok()?)?,
                 lift: parse_f32(words.next()?)?,
                 aim: parse_flag(words.next()?)?,
+                gait: Gait::from_code(words.next()?.parse().ok()?)?,
             },
             "FIRE" => ClientMessage::Fire {
                 yaw: parse_f32(words.next()?)?,
@@ -865,6 +876,7 @@ mod tests {
                 stance: Stance::Prone,
                 lift: 0.25,
                 aim: true,
+                gait: Gait::Slide,
             },
             ClientMessage::Fire {
                 yaw: 3.125,

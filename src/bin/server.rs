@@ -168,6 +168,9 @@ fn usage() -> String {
   --frag-limit, -f N      frags to win (rounds in lms); default 25, lms 5;
                           0 for none
   --time-limit, -T MIN    minutes a match lasts at most; default 10
+  --warmup, -w SECONDS    warmup before the match (free play, kills don't
+                          count, quick protected respawns), 5 to 120;
+                          default 30
   --port, -p PORT         UDP port to listen on (0: any free one);
                           default {DEFAULT_PORT}
   --help, -h              show this message",
@@ -255,6 +258,14 @@ fn parse_args() -> Options {
                     .filter(|&m: &f32| m.is_finite() && m > 0.0)
                     .unwrap_or_else(|| fail("--time-limit expects a number of minutes above 0"));
                 options.config.time_limit = minutes * 60.0;
+            }
+            "--warmup" | "-w" => {
+                let (low, high) = mfps::game::WARMUP_RANGE;
+                options.config.warmup = value("seconds")
+                    .parse()
+                    .ok()
+                    .filter(|s: &f32| (low..=high).contains(s))
+                    .unwrap_or_else(|| fail(&format!("--warmup expects {low} to {high} seconds")));
             }
             "--port" | "-p" => {
                 options.port = value("a port number")

@@ -412,6 +412,78 @@ mod tests {
     }
 
     #[test]
+    fn a_slide_kicks_up_dust_and_a_run_does_not() {
+        use crate::client::state::RemotePlayer;
+        use crate::protocol::{PlayerSnap, FLAG_ALIVE};
+        use crate::rig::AnimState;
+        let dust = |state: &ClientState| {
+            let mut fx = Effects::new();
+            for _ in 0..30 {
+                fx.update(1.0 / 60.0, state);
+            }
+            fx.particles
+                .iter()
+                .filter(|p| p.kind == ParticleKind::Smoke && p.pos.y < 0.5)
+                .count()
+        };
+        let mut state = state();
+        state.map.props.clear();
+        state.pickups.iter_mut().for_each(|p| *p = false);
+        state.me.speed = 1.0;
+        assert_eq!(dust(&state), 0, "running raises no dust");
+        state.me.slide = 0.9;
+        assert!(dust(&state) >= 10, "one's own slide raises dust");
+        state.me.slide = 0.0;
+        // Someone else sliding nearby.
+        let snap = PlayerSnap {
+            id: 2,
+            name: "slider".into(),
+            x: state.me.x + 2.0,
+            y: state.me.y,
+            yaw: 0.0,
+            pitch: 0.0,
+            health: 100,
+            armor: 0,
+            frags: 0,
+            deaths: 0,
+            weapon: Weapon::Smg,
+            mag: 10,
+            reserve: 10,
+            owned: 1,
+            skin: 1,
+            team: crate::game::Team::None,
+            flags: FLAG_ALIVE,
+            ping: 0,
+            stance: crate::game::Stance::Crouch,
+            lift: 0.0,
+            grenades: 0,
+        };
+        state.remotes.push(RemotePlayer {
+            x: snap.x,
+            y: snap.y,
+            yaw: 0.0,
+            pitch: 0.0,
+            snap,
+            anim: AnimState {
+                slide: 1.0,
+                crouch: 1.0,
+                ..AnimState::default()
+            },
+        });
+        let near = dust(&state);
+        assert!(near >= 5, "a remote slide raises dust ({near})");
+        // Their dust is at their feet.
+        let mut fx = Effects::new();
+        for _ in 0..10 {
+            fx.update(1.0 / 60.0, &state);
+        }
+        for p in fx.particles.iter() {
+            let d = vec3(p.pos.x - state.me.x - 2.0, 0.0, p.pos.z - state.me.y).length();
+            assert!(d < 0.8, "dust {d} from the slider");
+        }
+    }
+
+    #[test]
     fn tracers_race_ahead_and_land() {
         let tracer = Tracer {
             start: Vec3::ZERO,

@@ -186,6 +186,44 @@ const TUCK_THIGH: f32 = deg(45.0);
 const TUCK_KNEE: f32 = deg(80.0);
 const TUCK_ARMS: f32 = deg(10.0);
 
+/// Sprinting (`AnimState::sprint`): a longer stride with the knees driven
+/// forward and the recovering leg's heel kicked up behind; the kick peaks
+/// this far (radians of phase) before the thigh passes vertical.
+const SPRINT_SWING: f32 = deg(44.0);
+const SPRINT_DRIVE: f32 = deg(6.0);
+const SPRINT_KICK: f32 = deg(95.0);
+const SPRINT_KICK_LAG: f32 = 0.35;
+/// The body leans into a sprint ...
+const SPRINT_LEAN: f32 = deg(16.0);
+/// ... and the gun is carried low across the chest: the gun arm hangs this
+/// far forward of vertical (in the world, whatever the lean) and turns in,
+/// the support arm reaches across to the fore-end, and the gun itself turns
+/// its muzzle across the body to the left, down, and cants over. The pair
+/// bounce with the stride.
+const SPRINT_GUN_RAISE: f32 = deg(50.0);
+const SPRINT_GUN_TURN: f32 = deg(40.0);
+const SPRINT_SUPPORT_RAISE: f32 = deg(66.0);
+const SPRINT_SUPPORT_TURN: f32 = deg(46.0);
+const SPRINT_CARRY_YAW: f32 = deg(42.0);
+const SPRINT_CARRY_PITCH: f32 = deg(-24.0);
+const SPRINT_CARRY_ROLL: f32 = deg(-28.0);
+const SPRINT_BOUNCE: f32 = deg(5.0);
+
+/// A slide (`AnimState::slide`): sat back on the left hip, the right leg
+/// out in front and nearly straight, the left folded under and turned out,
+/// the back leaned well back and the free left hand trailing by the floor
+/// (hanging a touch behind the shoulder, out to the side). The gun arm
+/// keeps aiming.
+const SLIDE_LEAN: f32 = deg(30.0);
+const SLIDE_LEAD_THIGH: f32 = deg(76.0);
+const SLIDE_LEAD_KNEE: f32 = deg(8.0);
+const SLIDE_TUCK_THIGH: f32 = deg(62.0);
+const SLIDE_TUCK_KNEE: f32 = deg(128.0);
+const SLIDE_TUCK_OUT: f32 = deg(38.0);
+const SLIDE_TUCK_SPLAY: f32 = deg(10.0);
+const SLIDE_HAND: f32 = deg(-14.0);
+const SLIDE_HAND_OUT: f32 = deg(24.0);
+
 /// Crouch and prone targets are taken from the gameplay stances, which are
 /// in metres for a `PLAYER_HEIGHT` player; a rig of another height scales
 /// them the same way the model itself is scaled.
@@ -226,6 +264,9 @@ pub struct HumanoidRig {
     crouch_depth: f32,
     prone_raise: f32,
     prone_shift: f32,
+    /// How far a sliding body moves forward along its facing so its head
+    /// (leaned back) is over the crouch head hitbox a slide keeps.
+    slide_shift: f32,
 }
 
 /// Everything that drives a pose. Plain data so the client can fill it from
@@ -255,6 +296,12 @@ pub struct AnimState {
     /// 0..1 blend toward aiming down the sights: the gun comes up to the
     /// eye, the head tilts to it.
     pub aim: f32,
+    /// 0..1 blend toward sprinting: a longer, faster stride, the body
+    /// leaning in, the gun held low across the chest.
+    pub sprint: f32,
+    /// 0..1 blend toward a slide: sat back low, the leading leg out in
+    /// front, the other folded under, one hand down.
+    pub slide: f32,
 }
 
 /// A solved pose: one transform per part (the thigh's, for a leg), one per
@@ -300,6 +347,9 @@ struct Angles {
     /// The head's lean onto the stock, about its own facing.
     head_tilt: f32,
     undo: f32,
+    /// The gun's own turn in the hand, after the aim: yaw (+ swings the
+    /// muzzle to the left), pitch (+ up) and roll, for the sprint carry.
+    carry: Vec3,
 }
 
 impl HumanoidRig {
@@ -435,6 +485,7 @@ impl HumanoidRig {
             crouch_depth: 1.0,
             prone_raise: 0.0,
             prone_shift: 0.0,
+            slide_shift: 0.0,
         };
         rig.fit_stances();
         Ok(rig)
@@ -479,6 +530,15 @@ impl HumanoidRig {
         if lo.is_finite() {
             self.prone_shift = -(lo + hi) * 0.5;
         }
+        // A slide is in the crouch stance, and has its hitbox: lean back
+        // as it may, its head goes where the crouched head would be.
+        let sliding = AnimState {
+            crouch: 1.0,
+            slide: 1.0,
+            ..AnimState::default()
+        };
+        let want = -stance_height(Stance::Crouch.head_forward(), self.height);
+        self.slide_shift = want - self.head_centre(&sliding).z;
     }
 
     /// Where the centre of the head is in this pose.
@@ -548,10 +608,12 @@ impl HumanoidRig {
         }
         // Standing, a stride's swung sole rolls *down* a centimetre or so
         // early in the swing, which is not worth lifting the whole body for.
-        // Every other pose (and a dying one) rests on whatever touches.
+        // Every other pose (and a dying one) rests on whatever touches: a
+        // sprint's folded legs and a slide's too.
         let crouch = state.crouch.clamp(0.0, 1.0);
         let prone = state.prone.clamp(0.0, 1.0);
-        let allowance = self.height * crouch.max(prone).max(death);
+        let gait = state.sprint.clamp(0.0, 1.0).max(state.slide.clamp(0.0, 1.0));
+        let allowance = self.height * crouch.max(prone).max(death).max(gait);
         let ground = (-lowest).min(allowance) + lift;
         let up = Mat4::from_translation(vec3(0.0, ground, 0.0));
         for pose in solved.parts.iter_mut().chain(solved.shins.iter_mut()) {
@@ -597,32 +659,66 @@ impl HumanoidRig {
         let swing = phase * speed;
         let crawl = speed * prone;
         let depth = self.crouch_depth * crouch;
+        // Sprinting and sliding are on the feet only, and like a crouch they
+        // straighten out as the body topples.
+        let sprint = state.sprint.clamp(0.0, 1.0) * (1.0 - fall) * stand;
+        let slide = smoothstep(state.slide.clamp(0.0, 1.0)) * (1.0 - fall) * stand;
+        // Sights up wins over the sprint carry and the slide's trailing hand.
+        let ads = smoothstep(state.aim.clamp(0.0, 1.0)) * alive;
+        let carry = smoothstep(sprint) * (1.0 - ads);
+        let trail = slide * (1.0 - ads);
 
         // Legs: opposite phase. Walking the legs stay straight and the
         // grounding drops the hips by whatever keeps the swung sole on the
         // floor; that drop is the bob, and it comes round twice a stride by
         // itself. Crouched the stride shortens and the back leg sinks into
-        // its knee, which is the waddle.
-        let leg = lerp(LEG_SWING, CROUCH_SWING, crouch) * swing * stand;
+        // its knee, which is the waddle. A slide stops the stride.
+        let striding = 1.0 - slide;
+        let leg = lerp(LEG_SWING, CROUCH_SWING, crouch) * swing * stand * (1.0 - sprint) * striding;
         let thigh = lerp(CROUCH_THIGH * depth, PRONE_LEG, prone);
         let knee = (CROUCH_THIGH + CROUCH_SHIN) * depth * stand;
-        let sink = CROUCH_SINK * crouch * stand * speed;
+        let sink = CROUCH_SINK * crouch * stand * speed * striding;
+        // Sprinting, the thighs swing further about a forward-driven middle
+        // and the leg coming through kicks its heel up behind. The leg on
+        // the floor stays straight: a blocky leg folds about the front of
+        // its knee, so a bent one would only drop the body further.
+        let run = sprint * speed * striding;
+        let drive = [SPRINT_DRIVE + SPRINT_SWING * phase, SPRINT_DRIVE - SPRINT_SWING * phase];
+        let recover = (state.walk_phase + SPRINT_KICK_LAG).cos();
+        let kick = [recover.max(0.0).powi(2), (-recover).max(0.0).powi(2)];
+        let fold = kick.map(|k| run * SPRINT_KICK * k);
         // Crawling, each knee in turn draws up and out.
         let draw = [phase.max(0.0), (-phase).max(0.0)].map(|d| d * crawl);
-        let thigh = [thigh + leg, thigh - leg];
+        let thigh = [thigh + leg + run * drive[0], thigh - leg + run * drive[1]];
         // The left leg swings back while the phase is negative.
         let knee = [
-            knee + sink * (-phase).max(0.0) + CRAWL_KNEE * draw[0],
-            knee + sink * phase.max(0.0) + CRAWL_KNEE * draw[1],
+            knee + sink * (-phase).max(0.0) + CRAWL_KNEE * draw[0] + fold[0],
+            knee + sink * phase.max(0.0) + CRAWL_KNEE * draw[1] + fold[1],
         ];
         // The left leg is at -X, so out is -X for it.
         let splay = [-CRAWL_SPLAY * draw[0], CRAWL_SPLAY * draw[1]];
+        let turn_out = [CROUCH_KNEES_OUT * depth, -CROUCH_KNEES_OUT * depth];
+        // Sliding: the left leg tucked under and turned out, the right out
+        // in front.
+        let thigh = [
+            lerp(thigh[0], SLIDE_TUCK_THIGH, slide),
+            lerp(thigh[1], SLIDE_LEAD_THIGH, slide),
+        ];
+        let knee = [
+            lerp(knee[0], SLIDE_TUCK_KNEE, slide),
+            lerp(knee[1], SLIDE_LEAD_KNEE, slide),
+        ];
+        let splay = [lerp(splay[0], -SLIDE_TUCK_SPLAY, slide), splay[1] * striding];
+        let turn_out = [lerp(turn_out[0], SLIDE_TUCK_OUT, slide), turn_out[1] * striding];
 
-        // The body: lie down (prone), lean in (crouch). `bend` is the sum of
-        // the stance's rotations above the arms and head, which they turn
-        // back out so the face and the gun stay level whatever the stance.
+        // The body: lie down (prone), lean in (crouch, sprint) or back
+        // (slide). `bend` is the sum of the stance's rotations above the
+        // arms and head, which they turn back out so the face and the gun
+        // stay level whatever the stance.
         let lie = -FRAC_PI_2 * prone;
-        let torso = lerp(-CROUCH_LEAN * depth, self.prone_raise * (1.0 - fall), prone);
+        let torso = lerp(-CROUCH_LEAN * depth, self.prone_raise * (1.0 - fall), prone)
+            - SPRINT_LEAN * sprint;
+        let torso = lerp(torso, SLIDE_LEAN, slide);
         let bend = lie + torso;
         let breath = BREATH * self.height * (state.time * BREATH_RATE).sin() * alive;
 
@@ -646,27 +742,53 @@ impl HumanoidRig {
         // Sights up: the arms come higher and in, eased, and gone with life.
         // Aiming high already has the arm up; the extra raise gives way so
         // the hand does not climb over the head.
-        let ads = smoothstep(state.aim.clamp(0.0, 1.0)) * alive;
         let high = (arm_pitch / arm_limit).max(0.0);
         let ads_raise = lerp(ADS_RAISE, PRONE_ADS_RAISE, prone) * ads * (1.0 - 0.6 * high);
+        // The sprint carry ignores the aim: the arms hang to fixed angles in
+        // the world, bouncing twice a stride.
+        let bounce = SPRINT_BOUNCE * (state.walk_phase * 2.0).cos() * speed;
         let gun_raise = lerp(
-            gun_rest + arm_pitch + kick - bend + ads_raise,
+            lerp(
+                gun_rest + arm_pitch + kick - bend + ads_raise,
+                SPRINT_GUN_RAISE + bounce - bend,
+                carry,
+            ),
             death_arm,
             fall,
         ) + flail;
         let support_raise = lerp(
-            support_rest + arm_pitch - bend + ADS_SUPPORT_RAISE * ads * stand,
+            lerp(
+                lerp(
+                    support_rest + arm_pitch - bend + ADS_SUPPORT_RAISE * ads * stand,
+                    SPRINT_SUPPORT_RAISE + bounce - bend,
+                    carry,
+                ),
+                SLIDE_HAND - bend,
+                trail,
+            ),
             death_arm,
             fall,
         ) - flail;
         // Turn in: the left arm sits at -X, so its hand must move towards +X.
         // A negative turn about Y does that to an arm pointing along -Z, and
-        // a negative turn about Z to one lying along +Y. The gun arm, at +X,
-        // turns the other way.
-        let turn_in = -(SUPPORT_TURN_IN + ADS_SUPPORT_TURN_IN * ads) * alive * stand;
-        let turn_in_prone = -(PRONE_TURN_IN + PRONE_ADS_SUPPORT_TURN_IN * ads) * alive * prone;
-        let gun_turn = ADS_TURN_IN * ads * stand;
+        // a negative turn about Z to one lying along +Y (or out to -X, for
+        // one hanging down, which is how the slide's hand trails wide). The
+        // gun arm, at +X, turns the other way.
+        let turn_in = lerp(
+            -(SUPPORT_TURN_IN + ADS_SUPPORT_TURN_IN * ads) * alive * stand,
+            -SPRINT_SUPPORT_TURN * alive * stand,
+            carry,
+        ) * (1.0 - trail);
+        let turn_in_prone = lerp(
+            -(PRONE_TURN_IN + PRONE_ADS_SUPPORT_TURN_IN * ads) * alive * prone,
+            -SLIDE_HAND_OUT,
+            trail,
+        );
+        let gun_turn = lerp(ADS_TURN_IN * ads, SPRINT_GUN_TURN, carry) * stand;
         let gun_turn_prone = PRONE_ADS_TURN_IN * ads * prone;
+        // What of the aim and the kick the gun shows: all of it, but none
+        // of it in the sprint carry.
+        let gun_pitch = (arm_pitch + kick) * (1.0 - carry);
         // Recoil shoves the shoulders back along the aim, which for a lying
         // torso is along its own up axis.
         let shove = Mat4::from_rotation_x(-bend).transform_vector3(vec3(
@@ -677,7 +799,7 @@ impl HumanoidRig {
 
         Angles {
             lie,
-            shift: self.prone_shift * prone,
+            shift: self.prone_shift * prone + self.slide_shift * slide,
             fall: FALL * fall * stand,
             torso,
             breath,
@@ -685,7 +807,7 @@ impl HumanoidRig {
             knee,
             splay,
             // The left leg is at -X, so its knee turns out towards -X.
-            turn_out: [CROUCH_KNEES_OUT * depth, -CROUCH_KNEES_OUT * depth],
+            turn_out,
             gun_raise,
             support_raise,
             turn_in,
@@ -700,8 +822,10 @@ impl HumanoidRig {
             head_tilt: -ADS_HEAD_TILT * ads * (1.0 - 0.75 * prone),
             // What the hand frame must undo is everything in the arm's chain
             // but the aim itself: the relaxed 85° while alive, blending into
-            // the death pose so the gun goes limp with the arm.
-            undo: gun_raise + bend - arm_pitch - kick,
+            // the death pose so the gun goes limp with the arm. The carry
+            // then turns the gun across the body.
+            undo: gun_raise + bend - gun_pitch,
+            carry: vec3(SPRINT_CARRY_YAW, SPRINT_CARRY_PITCH, SPRINT_CARRY_ROLL) * carry,
         }
     }
 
@@ -769,7 +893,10 @@ impl HumanoidRig {
         let hand = Mat4::from_rotation_x(-raise)
             * Mat4::from_rotation_z(-a.gun_turn_prone)
             * Mat4::from_rotation_y(-a.gun_turn)
-            * Mat4::from_rotation_x(raise - undo);
+            * Mat4::from_rotation_x(raise - undo)
+            * Mat4::from_rotation_y(a.carry.x)
+            * Mat4::from_rotation_x(a.carry.y)
+            * Mat4::from_rotation_z(a.carry.z);
         Solved { parts, shins, hand }
     }
 }
@@ -930,6 +1057,13 @@ mod tests {
     fn rig() -> HumanoidRig {
         let groups = obj::load_groups(&box_obj(), None).expect("fixture parses");
         HumanoidRig::from_groups(groups, 2.7, true).expect("fixture rigs")
+    }
+
+    /// The game's own character, at the game's height.
+    fn real_rig() -> HumanoidRig {
+        let groups = obj::load_groups(include_str!("../assets/models/character.obj"), None)
+            .expect("character.obj parses");
+        HumanoidRig::from_groups(groups, PLAYER_HEIGHT, true).expect("character rigs")
     }
 
     /// Every vertex of the posed character, as `append_posed` draws it
@@ -1861,6 +1995,280 @@ mod tests {
                 grip_and_gun(&rig, &with(0.51)).0,
             );
             assert!((p - q).length() < 0.01 * rig.height);
+        }
+    }
+
+    fn sprinting(phase: f32) -> AnimState {
+        AnimState {
+            walk_phase: phase,
+            speed: 1.0,
+            sprint: 1.0,
+            ..AnimState::default()
+        }
+    }
+
+    /// Mid-slide, as a remote one arrives: in the crouch stance.
+    fn sliding() -> AnimState {
+        AnimState {
+            crouch: 1.0,
+            slide: 1.0,
+            speed: 1.0,
+            walk_phase: 0.8,
+            ..AnimState::default()
+        }
+    }
+
+    /// The lowest point of a pose, and whether a leg is what touches.
+    fn on_a_foot(rig: &HumanoidRig, state: &AnimState) -> (f32, bool) {
+        let (lo, _) = whole_bounds(rig, state);
+        let feet = [Part::LegLeft, Part::LegRight].map(|leg| posed_bounds(rig, leg, state).0.y);
+        (lo.y, (feet[0].min(feet[1]) - lo.y).abs() < 1e-4)
+    }
+
+    #[test]
+    fn sprinting_leans_in_and_carries_the_gun_low_across_the_chest() {
+        for rig in [rig(), real_rig()] {
+            let h = rig.height;
+            let run = AnimState {
+                speed: 1.0,
+                ..AnimState::default()
+            };
+            let sprint = sprinting(0.0);
+            // Leaning into it.
+            let solved = rig.solve(&sprint);
+            let up = solved.parts[Part::Torso as usize].transform_vector3(Vec3::Y);
+            assert!(up.z < -0.2, "torso up is {up}");
+            // The gun hand lower and further in than the hip carry, still in
+            // front of the body, and below the shoulder.
+            let (hip, _) = grip_and_gun(&rig, &run);
+            let (low, gun) = grip_and_gun(&rig, &sprint);
+            let shoulder = solved.parts[Part::ArmRight as usize]
+                .transform_point3(rig.joints[Part::ArmRight as usize]);
+            assert!(low.y < hip.y - 0.08 * h, "hand {low} vs {hip} at the hip");
+            assert!(low.y < shoulder.y - 0.1 * h, "hand {low} shoulder {shoulder}");
+            assert!(low.x < hip.x - 0.05 * h, "hand {low} vs {hip}");
+            assert!(low.z < shoulder.z - 0.08 * h, "hand {low} shoulder {shoulder}");
+            // The muzzle across the body to the left, and down.
+            assert!(gun.x < -0.4 && gun.y < -0.15 && gun.z < 0.0, "gun points {gun}");
+            // The support hand reaches across the chest for the fore-end.
+            let (_, support_hi) = posed_bounds(&rig, Part::ArmLeft, &sprint);
+            assert!(support_hi.x > 0.0, "support arm reaches x {}", support_hi.x);
+        }
+    }
+
+    #[test]
+    fn the_sprint_stride_is_longer_and_keeps_its_feet_on_the_floor() {
+        for rig in [rig(), real_rig()] {
+            let h = rig.height;
+            for step in 0..64 {
+                let phase = step as f32 * PI / 32.0;
+                let (lowest, foot) = on_a_foot(&rig, &sprinting(phase));
+                assert!(lowest.abs() < 1e-3, "phase {phase}: lowest {lowest}");
+                assert!(foot, "phase {phase}: something other than a foot is lowest");
+            }
+            // The knees travel further than in a run.
+            let reach = |state: &dyn Fn(f32) -> AnimState| {
+                let knee = |phase: f32| {
+                    rig.solve(&state(phase)).parts[Part::LegLeft as usize]
+                        .transform_point3(rig.knees[0])
+                        .z
+                };
+                (0..32)
+                    .map(|k| knee(k as f32 * PI / 16.0))
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), z| {
+                        (lo.min(z), hi.max(z))
+                    })
+            };
+            let running = |phase: f32| AnimState {
+                walk_phase: phase,
+                speed: 1.0,
+                ..AnimState::default()
+            };
+            let (run_lo, run_hi) = reach(&running);
+            let (lo, hi) = reach(&sprinting);
+            assert!(
+                hi - lo > (run_hi - run_lo) * 1.1,
+                "sprint stride {} vs run {}",
+                hi - lo,
+                run_hi - run_lo
+            );
+            // The leg coming through kicks its heel up behind.
+            let heel = posed_bounds(&rig, Part::LegLeft, &sprinting(-SPRINT_KICK_LAG)).0.y;
+            assert!(heel > 0.1 * h, "heel only up {heel}");
+            // The body bobs, but not by the whole swing.
+            let torso_y = |phase: f32| {
+                rig.solve(&sprinting(phase)).parts[Part::Torso as usize]
+                    .transform_point3(Vec3::ZERO)
+                    .y
+            };
+            let (lo, hi) = (0..32)
+                .map(|k| torso_y(k as f32 * PI / 16.0))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| {
+                    (lo.min(y), hi.max(y))
+                });
+            assert!(hi - lo > 0.005 * h && hi - lo < 0.1 * h, "bob {}", hi - lo);
+        }
+    }
+
+    #[test]
+    fn a_slide_sits_back_low_with_one_leg_out_and_a_hand_down() {
+        use crate::game::trace::HEAD_RADIUS;
+        for rig in [rig(), real_rig()] {
+            let h = rig.height;
+            let slide = sliding();
+            // On the floor, on its legs.
+            let (lowest, foot) = on_a_foot(&rig, &slide);
+            assert!(lowest.abs() < 1e-3 && foot, "lowest {lowest}, on a foot: {foot}");
+            // Leaned back.
+            let solved = rig.solve(&slide);
+            let up = solved.parts[Part::Torso as usize].transform_vector3(Vec3::Y);
+            assert!(up.z > 0.3, "torso up is {up}");
+            // The head where the crouch hitbox says, give or take.
+            let head = rig.head_centre(&slide);
+            let want = vec3(
+                0.0,
+                metres(&rig, Stance::Crouch.head_center()),
+                -metres(&rig, Stance::Crouch.head_forward()),
+            );
+            assert!(
+                (head - want).length() < metres(&rig, HEAD_RADIUS * 1.5),
+                "head at {head}, hitbox at {want}"
+            );
+            // The right leg out in front, its sole well ahead of the hips;
+            // the left folded under, its sole back behind its knee.
+            let hip = rig.joints[Part::LegRight as usize];
+            let hips = solved.parts[Part::LegRight as usize].transform_point3(hip);
+            let (right_lo, _) = posed_bounds(&rig, Part::LegRight, &slide);
+            assert!(
+                right_lo.z < hips.z - 0.25 * h,
+                "right leg reaches {right_lo}, hips {hips}"
+            );
+            let left_knee = solved.parts[Part::LegLeft as usize].transform_point3(rig.knees[0]);
+            let left_sole = solved.shins[0].transform_point3(vec3(-hip.x, 0.0, hip.z));
+            assert!(left_sole.z > left_knee.z, "left sole {left_sole} knee {left_knee}");
+            // The free hand trails down by the floor, out to the side.
+            let (hand_lo, _) = posed_bounds(&rig, Part::ArmLeft, &slide);
+            assert!(hand_lo.y < 0.15 * h, "hand only down to {}", hand_lo.y);
+            let shoulder = solved.parts[Part::ArmLeft as usize]
+                .transform_point3(rig.joints[Part::ArmLeft as usize]);
+            assert!(hand_lo.x < shoulder.x, "hand {hand_lo} shoulder {shoulder}");
+            // The gun still aims true.
+            let (_, gun) = grip_and_gun(&rig, &slide);
+            assert!(close(gun, Vec3::NEG_Z), "gun points {gun}");
+            // No taller than a crouch.
+            let crouched = AnimState {
+                crouch: 1.0,
+                ..AnimState::default()
+            };
+            let (_, top) = whole_bounds(&rig, &slide);
+            let (_, crouch_top) = whole_bounds(&rig, &crouched);
+            assert!(
+                top.y < crouch_top.y + 0.02 * h,
+                "slide top {} vs crouch {}",
+                top.y,
+                crouch_top.y
+            );
+        }
+    }
+
+    #[test]
+    fn sights_up_win_over_the_sprint_carry_and_the_trailing_hand() {
+        let rig = rig();
+        for state in [sprinting(0.7), sliding()] {
+            let aimed = AnimState { aim: 1.0, ..state };
+            let (_, gun) = grip_and_gun(&rig, &aimed);
+            assert!(close(gun, Vec3::NEG_Z), "gun points {gun}");
+            let right = rig.right_hand(&aimed).transform_vector3(Vec3::X);
+            assert!(right.y.abs() < 1e-4, "rolled {right}");
+            // The support arm holds the gun up again.
+            let (support, _) = posed_bounds(&rig, Part::ArmLeft, &aimed);
+            let (trailing, _) = posed_bounds(&rig, Part::ArmLeft, &state);
+            assert!(support.y > trailing.y - 1e-4, "{support} vs {trailing}");
+        }
+    }
+
+    #[test]
+    fn gait_blends_are_continuous() {
+        let rig = rig();
+        // (sprint, slide, crouch, aim) along a blend parameter 0..1.
+        type Path = fn(f32) -> (f32, f32, f32, f32);
+        let paths: [Path; 6] = [
+            |t| (t, 0.0, 0.0, 0.0),
+            |t| (0.0, t, t, 0.0),
+            |t| (0.0, t, 1.0, 0.0),
+            // Sprint into a slide, the stance easing down with it.
+            |t| (1.0 - t, t, t, 0.0),
+            // Out of a sprint into the sights.
+            |t| (1.0 - t, 0.0, 0.0, t),
+            |t| (0.0, 1.0, 1.0, t),
+        ];
+        for phase in [0.3, 2.0, 4.4] {
+            let with = |(sprint, slide, crouch, aim): (f32, f32, f32, f32)| AnimState {
+                walk_phase: phase,
+                speed: 1.0,
+                aim_pitch: 0.2,
+                sprint,
+                slide,
+                crouch,
+                aim,
+                ..AnimState::default()
+            };
+            for (index, path) in paths.iter().enumerate() {
+                for k in 0..100 {
+                    let a = with(path(k as f32 / 100.0));
+                    let b = with(path((k + 1) as f32 / 100.0));
+                    let step = largest_move(&rig, &a, &b);
+                    assert!(step < 0.04 * rig.height, "path {index} step {k} moves {step}");
+                    let (p, q) = (grip_and_gun(&rig, &a).0, grip_and_gun(&rig, &b).0);
+                    assert!(
+                        (p - q).length() < 0.03 * rig.height,
+                        "path {index} step {k}: the hand jumps"
+                    );
+                }
+            }
+        }
+        // And along the stride itself.
+        for k in 0..128 {
+            let (a, b) = (k as f32 * PI / 64.0, (k + 1) as f32 * PI / 64.0);
+            let step = largest_move(&rig, &sprinting(a), &sprinting(b));
+            assert!(step < 0.04 * rig.height, "stride step {k} moves {step}");
+        }
+    }
+
+    #[test]
+    fn jumping_and_dying_work_from_a_sprint_and_a_slide() {
+        let rig = rig();
+        for alive in [sprinting(1.1), sliding()] {
+            // A jump lifts it clear.
+            let lift = 0.3 * rig.height;
+            let jumping = AnimState { lift, ..alive };
+            let (lo, _) = whole_bounds(&rig, &jumping);
+            assert!(lo.y >= lift - 1e-3, "lowest {} for lift {lift}", lo.y);
+            // Dying: grounded and smooth all the way, and it ends the way
+            // any death does.
+            let mut previous = alive;
+            for step in 0..=200 {
+                let state = AnimState {
+                    death: step as f32 / 200.0,
+                    ..alive
+                };
+                let (lo, _) = whole_bounds(&rig, &state);
+                assert!(lo.y.abs() < 1e-3, "death {}: lowest {}", state.death, lo.y);
+                let moved = largest_move(&rig, &previous, &state);
+                assert!(moved < 0.04 * rig.height, "death {}: jumps {moved}", state.death);
+                previous = state;
+            }
+            let dead = AnimState {
+                death: 1.0,
+                ..alive
+            };
+            let plain = AnimState {
+                sprint: 0.0,
+                slide: 0.0,
+                ..dead
+            };
+            let moved = largest_move(&rig, &dead, &plain);
+            assert!(moved < 1e-4, "dead bodies differ by {moved}");
         }
     }
 

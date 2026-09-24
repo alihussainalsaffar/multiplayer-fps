@@ -114,6 +114,8 @@ pub struct Hud {
     /// The scope's parallax: the view's yaw and pitch and the time last
     /// drawn, and how far the lens has drifted off the reticle (pixels).
     scope_drift: Cell<(f32, f32, f32, Vec2)>,
+    /// When spawn protection was first seen on (HUD clock), for its ring.
+    protected_since: Cell<Option<f32>>,
     /// The breath bar's fade (0..1) and the time it was last eased.
     breath_fade: Cell<(f32, f32)>,
     /// Ping and frame history, sampled every frame in `draw`.
@@ -153,6 +155,7 @@ impl Hud {
             grenade_seen: Cell::new((u8::MAX, f32::NEG_INFINITY, false)),
             scope_drift: Cell::new((0.0, 0.0, f32::NEG_INFINITY, Vec2::ZERO)),
             breath_fade: Cell::new((0.0, f32::NEG_INFINITY)),
+            protected_since: Cell::new(None),
             net: RefCell::new(NetGraph::default()),
             show_net_graph: false,
             throw_key: "G".to_string(),
@@ -266,7 +269,7 @@ impl Hud {
                     }),
                     MatchPhase::Warmup => Some(Banner {
                         title: "WARMUP",
-                        subtitle: "frags do not count yet",
+                        subtitle: panels::WARMUP_NOTE,
                         color: WARN,
                         age: 0.0,
                     }),

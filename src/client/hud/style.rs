@@ -493,6 +493,95 @@ pub fn icon_stance(stance: crate::game::Stance, x: f32, floor: f32, s: f32, colo
     }
 }
 
+/// The stance figure for how this player is moving: a sprinter leaning
+/// into a stride with the gun carried low, a slider sat back on one hip
+/// with a leg out in front and a hand trailing, or else the stance itself
+/// (a walk is the stance too, plus [`icon_quiet`] beside it). Same box and
+/// floor as [`icon_stance`], facing right.
+pub fn icon_gait(gait: crate::game::Gait, stance: crate::game::Stance, x: f32, floor: f32, s: f32, color: Color) {
+    use crate::game::Gait;
+    let t = (s * 0.10).max(1.5);
+    let head = s * 0.095;
+    let p = |dx: f32, dy: f32| vec2(x + dx * s, floor - dy * s);
+    let limb = |a: Vec2, b: Vec2| {
+        draw_line(a.x, a.y, b.x, b.y, t, color);
+        draw_circle(b.x, b.y, t * 0.5, color);
+    };
+    match gait {
+        Gait::Sprint => {
+            // Leaning in, the front foot planted, the back heel kicked up,
+            // the gun low across the body.
+            let (shoulder, hip) = (p(0.07, 0.72), p(-0.05, 0.44));
+            draw_circle(x + 0.13 * s, floor - 0.86 * s, head, color);
+            limb(shoulder, hip);
+            let knee = p(0.12, 0.26);
+            limb(hip, knee);
+            limb(knee, p(0.10, 0.02));
+            let back = p(-0.14, 0.24);
+            limb(hip, back);
+            limb(back, p(-0.32, 0.30));
+            let hand = p(0.19, 0.50);
+            limb(shoulder, hand);
+            // The gun, muzzle down and forward.
+            let (g0, g1) = (p(0.06, 0.58), p(0.34, 0.44));
+            draw_line(g0.x, g0.y, g1.x, g1.y, t * 0.9, color);
+            draw_circle(shoulder.x, shoulder.y, t * 0.55, color);
+        }
+        Gait::Slide => {
+            // Sat back low: the lead leg along the floor, the other folded
+            // under, the free hand trailing on the floor, the gun forward.
+            let (shoulder, hip) = (p(-0.12, 0.40), p(0.0, 0.12));
+            draw_circle(x - 0.07 * s, floor - 0.54 * s, head, color);
+            limb(shoulder, hip);
+            let knee = p(0.20, 0.10);
+            limb(hip, knee);
+            limb(knee, p(0.40, 0.03));
+            let tuck = p(0.14, 0.05);
+            limb(hip, tuck);
+            limb(tuck, p(-0.06, 0.02));
+            limb(shoulder, p(-0.34, 0.03));
+            limb(shoulder, p(0.14, 0.38));
+            draw_circle(shoulder.x, shoulder.y, t * 0.55, color);
+            // Speed marks off the back.
+            for (k, dy) in [0.14f32, 0.26].into_iter().enumerate() {
+                let (a, b) = (p(-0.46, dy), p(-0.46 + 0.1 + 0.04 * k as f32, dy));
+                draw_line(a.x, a.y, b.x, b.y, (t * 0.5).max(1.0), alpha(color, 0.6));
+            }
+        }
+        Gait::Walk | Gait::Run => icon_stance(stance, x, floor, s, color),
+    }
+}
+
+/// A walk's "quiet" mark: a speaker, struck through, `s` across, centred
+/// on (x, y).
+pub fn icon_quiet(x: f32, y: f32, s: f32, color: Color) {
+    let t = (s * 0.12).max(1.0);
+    let box_h = s * 0.36;
+    draw_rectangle(x - s * 0.5, y - box_h * 0.5, s * 0.22, box_h, color);
+    draw_triangle(
+        vec2(x - s * 0.3, y - box_h * 0.5),
+        vec2(x - s * 0.3, y + box_h * 0.5),
+        vec2(x + s * 0.02, y),
+        color,
+    );
+    draw_triangle(
+        vec2(x - s * 0.3, y - box_h * 0.5),
+        vec2(x + s * 0.02, y - s * 0.44),
+        vec2(x + s * 0.02, y),
+        color,
+    );
+    draw_triangle(
+        vec2(x - s * 0.3, y + box_h * 0.5),
+        vec2(x + s * 0.02, y),
+        vec2(x + s * 0.02, y + s * 0.44),
+        color,
+    );
+    // The cross where the sound waves would be.
+    let (cx, d) = (x + s * 0.3, s * 0.16);
+    draw_line(cx - d, y - d, cx + d, y + d, t, color);
+    draw_line(cx - d, y + d, cx + d, y - d, t, color);
+}
+
 /// A small map marker for a pickup kind.
 pub fn icon_pickup(kind: PickupKind, x: f32, y: f32, s: f32, a: f32) {
     let color = alpha(pickup_color(kind), a);

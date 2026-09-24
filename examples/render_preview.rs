@@ -27,6 +27,11 @@
 //!   --fire             keep firing, even with --still
 //!   --sniper           the first opponent holds a rail gun and aims it at
 //!                      you from down the corridor (the scope glint)
+//!   --gait NAME        walk | sprint | slide: move that way (you and the
+//!                      opponents; slide repeats a slide every 1.6 s)
+//!   --treadmill        stride in place: bob, stride and dust without moving
+//!   --protect          every opponent has spawn protection
+//!   --land             jump every 1.2 s (the landing dip)
 //!   --spin             turn the camera slowly (for benchmarks)
 //!   --bench SECS       log min/avg fps over SECS and exit
 //!   --shot FILE --at T save a screenshot at T seconds and exit
@@ -34,7 +39,8 @@
 //! Controls: WASD move, arrows turn, hold the right mouse button to look,
 //! space to fire, hold Q to aim down the sights (V toggles it), G to throw a
 //! grenade, J to jump, hold Ctrl to crouch, Z to go prone, 1-5 weapons, R
-//! reload, C toggles the classic view.
+//! reload, C toggles the classic view, hold Shift to sprint (Ctrl while
+//! sprinting slides), hold Alt to walk, P toggles protection on everyone.
 
 use std::f32::consts::{PI, TAU};
 
@@ -49,8 +55,8 @@ use mfps::game::projectile::{blast_center, Grenade};
 use mfps::game::trace::{clear_line, wall_distance};
 use mfps::game::weapons::{aim_dir, ALL_WEAPONS};
 use mfps::game::{
-    GameMode, Map, Prop, Stance, Team, Theme, Weapon, EYE_HEIGHT, GRAVITY, JUMP_VELOCITY,
-    PLAYER_RADIUS,
+    GameMode, Gait, Map, Prop, Stance, Team, Theme, Weapon, EYE_HEIGHT, GRAVITY, JUMP_VELOCITY,
+    PLAYER_RADIUS, SLIDE_SPEED, SLIDE_TIME, SPRINT_SPEED, WALK_SPEED,
 };
 use mfps::protocol::{PlayerSnap, ProjectileKind, Shot, FLAG_AIMING, FLAG_ALIVE, FLAG_PROTECTED};
 use mfps::rig::AnimState;
@@ -75,6 +81,10 @@ struct Args {
     aim: Option<f32>,
     fire: bool,
     sniper: bool,
+    gait: Option<Gait>,
+    treadmill: bool,
+    protect: bool,
+    land: bool,
     spin: bool,
     bench: Option<f32>,
     shot: Option<String>,
@@ -102,6 +112,10 @@ fn parse_args() -> Args {
         aim: None,
         fire: false,
         sniper: false,
+        gait: None,
+        treadmill: false,
+        protect: false,
+        land: false,
         spin: false,
         bench: None,
         shot: None,
@@ -143,6 +157,17 @@ fn parse_args() -> Args {
             "--aim" => args.aim = value(&mut i).parse::<f32>().ok().map(|a| a.clamp(0.0, 1.0)),
             "--fire" => args.fire = true,
             "--sniper" => args.sniper = true,
+            "--gait" => {
+                args.gait = match value(&mut i).as_str() {
+                    "walk" => Some(Gait::Walk),
+                    "sprint" => Some(Gait::Sprint),
+                    "slide" => Some(Gait::Slide),
+                    _ => None,
+                }
+            }
+            "--treadmill" => args.treadmill = true,
+            "--protect" => args.protect = true,
+            "--land" => args.land = true,
             "--spin" => args.spin = true,
             "--bench" => args.bench = value(&mut i).parse().ok(),
             "--shot" => args.shot = Some(value(&mut i)),
@@ -407,7 +432,8 @@ async fn run(args: Args) {
     state.scoreboard = state.remotes.iter().map(|r| r.snap.clone()).collect();
 
     let mut renderer = Renderer::load(&state.map, &settings).await;
-    // Only for the scope overlay a scoped gun shows once it is up.
+    // Only for the scope overlay a scoped gun shows once it is up, and the
+    // sprint's speed wash.
     let hud = Hud::load().await;
     let mut ads_toggle = args.ads;
     let mut effects = Effects::new();
@@ -427,6 +453,10 @@ async fn run(args: Args) {
     let mut next_stance = 3.5;
     let mut prone = false;
     let mut seed = 1u64;
+    // Seconds of slide left, and the crouch key last frame.
+    let mut slide_left = 0.0f32;
+    let mut crouched_before = false;
+    let mut protect_all = args.protect;
 
     let mut frame_times: Vec<f32> = Vec::new();
     let bench_start = 1.5;
@@ -478,9 +508,50 @@ async fn run(args: Args) {
         if is_key_down(KeyCode::A) {
             wish -= side;
         }
-        let moving = wish.length() > 0.0;
-        if moving {
-            let step = wish.normalize() * 3.2 * dt;
+        // The gait, as the client core picks it: Alt walks, Shift sprints
+        // (standing, moving), crouching mid-sprint slides.
+        let crouch_key = is_key_down(KeyCode::LeftControl);
+        let wants_sprint = is_key_down(KeyCode::LeftShift)
+            || matches!(args.gait, Some(Gait::Sprint | Gait::Slide));
+        let wants_walk = is_key_down(KeyCode::LeftAlt) || args.gait == Some(Gait::Walk);
+        let auto_slide = args.gait == Some(Gait::Slide) && t % 1.6 < dt;
+        if slide_left <= 0.0
+            && me.gait == Gait::Sprint
+            && me.sprint > 0.5
+            && (auto_slide || (crouch_key && !crouched_before))
+        {
+            slide_left = SLIDE_TIME;
+        }
+        crouched_before = crouch_key;
+        slide_left = (slide_left - dt).max(0.0);
+        me.slide = slide_left / SLIDE_TIME;
+        let walking = wish.length() > 0.0;
+        let moving = walking || args.treadmill;
+        me.gait = if slide_left > 0.0 {
+            Gait::Slide
+        } else if wants_sprint && moving && !prone && !crouch_key {
+            Gait::Sprint
+        } else if wants_walk {
+            Gait::Walk
+        } else {
+            Gait::Run
+        };
+        let sprint_target = if me.gait == Gait::Sprint { 1.0 } else { 0.0 };
+        me.sprint += (sprint_target - me.sprint) * (1.0 - (-dt * 9.0).exp());
+        let pace = match me.gait {
+            Gait::Walk => WALK_SPEED,
+            Gait::Run => 1.0,
+            Gait::Sprint => SPRINT_SPEED,
+            // From the burst down to crouch speed.
+            Gait::Slide => {
+                Stance::Crouch.speed() + (SLIDE_SPEED - Stance::Crouch.speed()) * me.slide
+            }
+        };
+        if args.treadmill && !walking {
+            me.walk_phase += 3.2 * pace * dt * 5.5;
+        }
+        if walking {
+            let step = wish.normalize() * 3.2 * pace * dt;
             let blocked = |x: f32, y: f32| {
                 let r = PLAYER_RADIUS;
                 [(-r, -r), (r, -r), (-r, r), (r, r)].iter().any(|(ox, oy)| {
@@ -498,7 +569,7 @@ async fn run(args: Args) {
             }
             me.walk_phase += step.length() * 5.5;
         }
-        let target_speed = if moving { 1.0 } else { 0.0 };
+        let target_speed = if moving { pace.min(1.0) } else { 0.0 };
         me.speed += (target_speed - me.speed) * (1.0 - (-dt * 8.0).exp());
         me.recoil = (me.recoil - dt * 4.0).max(0.0);
         me.since_fire += dt;
@@ -509,13 +580,14 @@ async fn run(args: Args) {
         }
         me.stance = if prone {
             Stance::Prone
-        } else if is_key_down(KeyCode::LeftControl) {
+        } else if crouch_key || me.gait == Gait::Slide {
             Stance::Crouch
         } else {
             Stance::Stand
         };
         me.eye_height += (me.stance.eye_height() - me.eye_height) * (1.0 - (-dt * 12.0).exp());
-        if is_key_pressed(KeyCode::J) && me.lift <= 0.0 && me.stance == Stance::Stand {
+        let hop = args.land && t % 1.2 < dt;
+        if (is_key_pressed(KeyCode::J) || hop) && me.lift <= 0.0 && me.stance == Stance::Stand {
             me.vertical_speed = JUMP_VELOCITY;
         }
         if me.lift > 0.0 || me.vertical_speed > 0.0 {
@@ -571,6 +643,9 @@ async fn run(args: Args) {
         }
         if is_key_pressed(KeyCode::C) {
             settings.classic_render = !settings.classic_render;
+        }
+        if is_key_pressed(KeyCode::P) {
+            protect_all = !protect_all;
         }
         // Aiming down the sights, eased the way the client core does it: up
         // over the weapon's aim-in time, down a little quicker, and dropped
@@ -716,7 +791,10 @@ async fn run(args: Args) {
             let mut speed = 0.0;
             // Standing and seeing the camera, a bot brings its sights up (a
             // sniper always does); on the move it drops them.
-            let aiming = bot.pause > 0.0 && (sees_me || (args.sniper && i == 0));
+            // Nobody aims at a sprint.
+            let aiming = bot.pause > 0.0
+                && (sees_me || (args.sniper && i == 0))
+                && args.gait != Some(Gait::Sprint);
             let step = dt / r.snap.weapon.spec().ads_time.max(0.05);
             r.anim.aim = if aiming {
                 (r.anim.aim + step).min(1.0)
@@ -767,8 +845,31 @@ async fn run(args: Args) {
                     r.pitch *= 0.9;
                 }
             }
-            r.anim.speed += (speed * 0.7 - r.anim.speed) * (1.0 - (-dt * 6.0).exp());
-            r.anim.walk_phase += 1.8 * dt * speed * 5.5;
+            if args.treadmill {
+                speed = 1.0;
+            }
+            // The opponents move the way you do: sprinting while they move,
+            // sliding one at a time (staggered, every 1.6 s each).
+            let gait_speed = match args.gait {
+                Some(Gait::Walk) => WALK_SPEED,
+                Some(Gait::Sprint) => SPRINT_SPEED,
+                _ => 1.0,
+            };
+            let k = 1.0 - (-dt * 9.0).exp();
+            let sprinting = args.gait == Some(Gait::Sprint) && speed > 0.0;
+            r.anim.sprint += (f32::from(u8::from(sprinting)) - r.anim.sprint) * k;
+            let sliding =
+                args.gait == Some(Gait::Slide) && ((t + i as f32 * 0.4) % 1.6) < SLIDE_TIME;
+            r.anim.slide += (f32::from(u8::from(sliding)) - r.anim.slide) * k;
+            if args.gait == Some(Gait::Slide) {
+                r.snap.stance = if sliding { Stance::Crouch } else { Stance::Stand };
+            }
+            if protect_all {
+                r.snap.flags |= FLAG_PROTECTED;
+            }
+            let pace = if args.gait == Some(Gait::Walk) { WALK_SPEED } else { 0.7 };
+            r.anim.speed += (speed * pace - r.anim.speed) * (1.0 - (-dt * 6.0).exp());
+            r.anim.walk_phase += 1.8 * gait_speed * dt * speed * 5.5;
             r.anim.aim_pitch = r.pitch;
             r.anim.recoil = (r.anim.recoil - dt * 5.0).max(0.0);
             r.anim.time = t;
@@ -869,7 +970,7 @@ async fn run(args: Args) {
             });
         }
         // Now and then somebody crouches or drops prone for a few seconds.
-        if t > next_stance && !alive_ids.is_empty() && !args.quiet {
+        if t > next_stance && !alive_ids.is_empty() && !args.quiet && args.gait.is_none() {
             next_stance = t + 2.5;
             let i = alive_ids[rng.below(alive_ids.len())];
             let r = &mut state.remotes[i];
@@ -924,6 +1025,7 @@ async fn run(args: Args) {
         effects.update(dt, &state);
         renderer.draw(&state, &effects, &settings);
         hud.draw_scope(&state);
+        hud.draw_speed(&state);
 
         // ---- overlay and measurement
         let fps = 1.0 / get_frame_time().max(1e-5);

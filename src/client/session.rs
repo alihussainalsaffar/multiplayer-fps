@@ -21,6 +21,7 @@ use super::input::{Action, Input};
 use super::interp::Interp;
 use super::local::LocalControl;
 use super::menu::{MenuAction, PauseMenu};
+use super::music::{self, Track};
 use super::net::{Connection, Incoming, LinkSim, Net};
 use super::render::Renderer;
 use super::settings::Settings;
@@ -77,6 +78,7 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
     let mut hud = Hud::load().await;
     let mut audio = Audio::load().await;
     let mut announcer = Announcer::load().await;
+    music::load().await;
     let mut pacer = FramePacer::new(if settings.vsync { 0 } else { settings.fps_cap });
     let clock = Instant::now();
     let mut positioned = false;
@@ -165,7 +167,10 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
             if matches!(event, FxEvent::Spawn { player, .. } if *player == state.my_id) {
                 input.reset_stance();
             }
-            stats.handle(event, &state);
+            // Warmup kills are practice: no medals, no stats.
+            if state.phase == MatchPhase::Live || matches!(event, FxEvent::PhaseChanged { .. }) {
+                stats.handle(event, &state);
+            }
             if matches!(event, FxEvent::PhaseChanged { phase: MatchPhase::Ended }) {
                 stats.save_match(outcome(&state) == Outcome::Win);
             }
@@ -213,6 +218,21 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
             net.send(&ClientMessage::Bye);
             return Exit::Quit;
         }
+
+        // The battle track in play, quieter in warmup and on the results;
+        // the pause menu has its own, calmer one.
+        music::set_volume(settings.music());
+        if menu.is_open() {
+            music::play(Some(Track::Pause), 1.0);
+        } else {
+            let level = match state.phase {
+                MatchPhase::Live => 1.0,
+                MatchPhase::Warmup => 0.75,
+                MatchPhase::Ended => 0.6,
+            };
+            music::play(Some(Track::Battle), level);
+        }
+        music::update(dt);
 
         pacer.end_frame();
         state.fps = pacer.fps();

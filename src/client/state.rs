@@ -10,7 +10,7 @@ use macroquad::math::{vec3, Vec2, Vec3};
 
 use crate::game::weapons::aim_dir;
 use crate::game::projectile::GRENADES_START;
-use crate::game::{GameMode, Map, MatchPhase, PickupKind, Stance, Weapon, EYE_HEIGHT};
+use crate::game::{GameMode, Gait, Map, MatchPhase, PickupKind, Stance, Weapon, EYE_HEIGHT};
 use crate::protocol::{PlayerSnap, ProjectileKind, Shot};
 use crate::rig::AnimState;
 
@@ -69,6 +69,12 @@ pub struct LocalPlayer {
     pub holding_breath: bool,
     /// Ran out of breath: shaky until this many seconds have passed.
     pub winded: f32,
+    /// Walking, running, sprinting or sliding.
+    pub gait: Gait,
+    /// 0..1 eased blend toward the sprint pose (gun lowered), for drawing.
+    pub sprint: f32,
+    /// Slide progress: 1 as a slide starts, falling to 0 as it ends.
+    pub slide: f32,
 }
 
 impl LocalPlayer {
@@ -100,6 +106,9 @@ impl LocalPlayer {
             breath: 1.0,
             holding_breath: false,
             winded: 0.0,
+            gait: Gait::Run,
+            sprint: 0.0,
+            slide: 0.0,
         }
     }
 

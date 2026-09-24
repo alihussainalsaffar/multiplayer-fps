@@ -8,15 +8,21 @@ use crate::bot::Bot;
 use crate::game::projectile::GRENADES_START;
 use crate::game::trace::Target;
 use crate::game::weapons::ALL_WEAPONS;
-use crate::game::{Stance, Team, Weapon, MAX_HEALTH};
-use crate::protocol::{PlayerSnap, FLAG_AIMING, FLAG_ALIVE, FLAG_BOT, FLAG_PROTECTED, FLAG_RELOADING};
+use crate::game::{Gait, Stance, Team, Weapon, MAX_HEALTH, SLIDE_SPEED, SLIDE_TIME, SPRINT_SPEED, WALK_SPEED};
+use crate::protocol::{
+    PlayerSnap, FLAG_AIMING, FLAG_ALIVE, FLAG_BOT, FLAG_PROTECTED, FLAG_RELOADING, FLAG_SLIDING,
+    FLAG_SPRINTING, FLAG_WALKING,
+};
 
-use super::FIRE_JITTER;
+use super::{FIRE_JITTER, STANCE_GRACE};
 
 /// How much earlier than the server measures it a player may have started
 /// aiming: the aim flag rides on the next position update, up to a frame
 /// and an input interval late.
 const AIM_LATENCY_ALLOWANCE: f64 = 0.06;
+/// A slide reported a little past its length (the last position update of
+/// it may arrive late) is still a slide.
+const SLIDE_ALLOWANCE: f32 = 0.25;
 
 /// What a player carries of one weapon.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -54,6 +60,13 @@ pub(crate) struct Player {
     /// after one the speed check allows the faster of the two.
     pub prev_stance: Stance,
     pub stance_changed: f64,
+    /// Walking, running, sprinting or sliding, as last reported (and
+    /// accepted: see `set_gait`), the one before it, and when each changed.
+    pub gait: Gait,
+    pub prev_gait: Gait,
+    pub gait_changed: f64,
+    /// When the current slide began.
+    pub slide_started: f64,
     /// Holding aim-down-sights, as last reported, and since when.
     pub aiming: bool,
     pub aim_since: f64,
@@ -114,6 +127,10 @@ impl Player {
             lift: 0.0,
             prev_stance: Stance::Stand,
             stance_changed: f64::NEG_INFINITY,
+            gait: Gait::Run,
+            prev_gait: Gait::Run,
+            gait_changed: f64::NEG_INFINITY,
+            slide_started: f64::NEG_INFINITY,
             aiming: false,
             aim_since: f64::NEG_INFINITY,
             grenades: GRENADES_START,
@@ -210,6 +227,58 @@ impl Player {
         }
     }
 
+    /// Adopt a reported gait, if it is one the player can be in: a sprint
+    /// only on their feet, a slide only crouched, straight out of a sprint,
+    /// and only for as long as a slide lasts. Anything else is a run.
+    pub fn set_gait(&mut self, gait: Gait, now: f64) {
+        let gait = match gait {
+            Gait::Sprint if self.stance != Stance::Stand => Gait::Run,
+            Gait::Slide => {
+                let continuing = self.gait == Gait::Slide
+                    && now - self.slide_started <= (SLIDE_TIME + SLIDE_ALLOWANCE) as f64;
+                let starting = self.gait == Gait::Sprint
+                    || (self.prev_gait == Gait::Sprint && now - self.gait_changed < STANCE_GRACE);
+                if self.stance == Stance::Crouch && (continuing || starting) {
+                    if !continuing {
+                        self.slide_started = now;
+                    }
+                    Gait::Slide
+                } else {
+                    Gait::Run
+                }
+            }
+            other => other,
+        };
+        if gait != self.gait {
+            self.prev_gait = self.gait;
+            self.gait_changed = now;
+            self.gait = gait;
+        }
+    }
+
+    /// The fastest the player may be moving now, as a share of MOVE_SPEED:
+    /// their stance and gait, or the ones just before if they changed a
+    /// moment ago (the step may have been walked partly in the old ones).
+    pub fn speed_allowance(&self, now: f64) -> f32 {
+        let of = |stance: Stance, gait: Gait| match gait {
+            // A slide runs at sprint pace from a crouch.
+            Gait::Slide => SLIDE_SPEED,
+            Gait::Sprint => SPRINT_SPEED,
+            // Walking is what keeps footsteps silent: it has to be slow too,
+            // or reporting "walk" would buy silence at full speed.
+            Gait::Walk => stance.speed() * WALK_SPEED,
+            Gait::Run => stance.speed(),
+        };
+        let mut speed = of(self.stance, self.gait);
+        if now - self.stance_changed < STANCE_GRACE {
+            speed = speed.max(of(self.prev_stance, self.gait));
+        }
+        if now - self.gait_changed < STANCE_GRACE {
+            speed = speed.max(of(self.stance, self.prev_gait)).max(of(self.prev_stance, self.prev_gait));
+        }
+        speed
+    }
+
     /// Start or stop aiming down the sights.
     pub fn set_aim(&mut self, aim: bool, now: f64) {
         if aim && !self.aiming {
@@ -235,9 +304,11 @@ impl Player {
         self.reload_done.is_some()
     }
 
-    /// Would a trigger pull right now be accepted (ammo aside)?
+    /// Would a trigger pull right now be accepted (ammo aside)? Not
+    /// mid-sprint: the gun is carried low and has to come up first.
     pub fn ready_to_fire(&self, now: f64) -> bool {
         self.alive
+            && self.gait != Gait::Sprint
             && !self.is_reloading()
             && now >= self.raised_at
             && now + FIRE_JITTER >= self.next_fire
@@ -260,6 +331,12 @@ impl Player {
         if self.aiming {
             flags |= FLAG_AIMING;
         }
+        flags |= match self.gait {
+            Gait::Walk => FLAG_WALKING,
+            Gait::Run => 0,
+            Gait::Sprint => FLAG_SPRINTING,
+            Gait::Slide => FLAG_SLIDING,
+        };
         let slot = self.slot(self.weapon);
         PlayerSnap {
             id: self.id,

@@ -8,6 +8,7 @@ use std::io::{self, Write as _};
 use macroquad::prelude::*;
 
 use mfps::client::display;
+use mfps::client::music::{self, Track};
 use mfps::client::menu::{
     settings_screen_frame, MainChoice, MainMenu, MultiplayerChoice, MultiplayerMenu, SettingsScreen, SetupOutcome,
     SetupScreen,
@@ -236,11 +237,12 @@ fn console_login(history: &mut History) -> (String, String) {
 /// The menus, then the game. Leaving a match (or a failed connection) comes
 /// back to the menus instead of ending the program.
 async fn gui_session(mut history: History, mut settings: Settings, options: SessionOptions) {
+    music::load().await;
     let mut main_menu = MainMenu::new();
     let mut settings_screen = SettingsScreen::new();
     loop {
         let choice = loop {
-            display::handle_toggle_key(&mut settings);
+            menu_upkeep(&mut settings);
             if let Some(choice) = main_menu.frame(get_time() as f32) {
                 break choice;
             }
@@ -252,7 +254,7 @@ async fn gui_session(mut history: History, mut settings: Settings, options: Sess
         match choice {
             MainChoice::Quit => std::process::exit(0),
             MainChoice::Settings => loop {
-                display::handle_toggle_key(&mut settings);
+                menu_upkeep(&mut settings);
                 if settings_screen_frame(&mut settings, &mut settings_screen) {
                     next_frame().await;
                     break;
@@ -267,7 +269,7 @@ async fn gui_session(mut history: History, mut settings: Settings, options: Sess
             MainChoice::Multiplayer => {
                 let mut menu = MultiplayerMenu::new();
                 let choice = loop {
-                    display::handle_toggle_key(&mut settings);
+                    menu_upkeep(&mut settings);
                     if let Some(choice) = menu.frame(get_time() as f32) {
                         break choice;
                     }
@@ -295,11 +297,26 @@ async fn gui_session(mut history: History, mut settings: Settings, options: Sess
     }
 }
 
+/// What every menu screen does each frame besides its own work: F11 for
+/// fullscreen, closing the window (Alt+F4) ends the program, and the title
+/// music plays.
+fn menu_upkeep(settings: &mut Settings) {
+    display::handle_toggle_key(settings);
+    // A match stops the window from closing on its own (it says goodbye to
+    // the server first), so the menus have to honour a close themselves.
+    if is_quit_requested() {
+        std::process::exit(0);
+    }
+    music::set_volume(settings.music());
+    music::play(Some(Track::Title), 1.0);
+    music::update(get_frame_time());
+}
+
 /// The match setup screen until the player starts (Some) or backs out.
 async fn set_up_match(settings: &mut Settings, hosting: Hosting) -> Option<MatchSetup> {
     let mut screen = SetupScreen::new(settings, hosting);
     loop {
-        display::handle_toggle_key(settings);
+        menu_upkeep(settings);
         match screen.frame(settings) {
             Some(SetupOutcome::Start(setup)) => {
                 next_frame().await;
@@ -369,6 +386,10 @@ async fn status_frame(text: &str) {
 async fn message_screen(title: &str, detail: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     loop {
+        music::update(get_frame_time());
+        if is_quit_requested() {
+            std::process::exit(0);
+        }
         clear_background(Color::new(0.05, 0.06, 0.09, 1.0));
         for (index, (line, color, size)) in [
             (title, RED, 34.0f32),

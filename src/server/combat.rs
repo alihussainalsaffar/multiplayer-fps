@@ -9,7 +9,7 @@ use macroquad::math::Vec3;
 
 use crate::game::trace::{self, Zone};
 use crate::game::weapons::pellet_directions;
-use crate::game::{absorb, GameMode, MatchPhase, Weapon, RESPAWN_DELAY};
+use crate::game::{absorb, GameMode, MatchPhase, Weapon, RESPAWN_DELAY, WARMUP_RESPAWN_DELAY};
 use crate::protocol::{Event, ServerMessage, Shot};
 
 use super::history::MAX_REWIND;
@@ -215,14 +215,17 @@ impl World {
         let live = self.phase == MatchPhase::Live;
         let lms = self.config.mode == GameMode::LastManStanding;
         let one_life = self.one_life();
+        let warming_up = self.phase == MatchPhase::Warmup;
         let Some(victim) = self.players.get_mut(&victim_id) else {
             return;
         };
         victim.alive = false;
         victim.health = 0;
         victim.reload_done = None;
-        // In a Last Man Standing round the dead wait for the next round.
-        victim.respawn_at = (!one_life).then_some(now + RESPAWN_DELAY as f64);
+        // In a Last Man Standing round the dead wait for the next round;
+        // during the warmup it is straight back in: it is practice.
+        let delay = if warming_up { WARMUP_RESPAWN_DELAY } else { RESPAWN_DELAY };
+        victim.respawn_at = (!one_life).then_some(now + delay as f64);
         if live {
             victim.deaths += 1;
         }

@@ -1,8 +1,10 @@
 //! A look at the character rig's stances, with no game around it.
 //!
 //! Poses a row of Kenney characters - standing, crouched, crouch-walking,
-//! prone, crawling, jumping and dead from prone, then aiming down the sights
-//! standing, crouched and prone, and one bringing the sights up and down -
+//! prone, crawling, jumping, sprinting, sliding, sprinting into a slide and
+//! back up, a sprint with the sights up (the sights win), and dead from
+//! prone, then aiming down the sights standing, crouched and prone, and one
+//! bringing the sights up and down -
 //! each holding a gun (with its optic) where `HumanoidRig::right_hand` says, and draws the gameplay hitbox for each
 //! stance over it (the body cylinder and the head sphere from
 //! `game::trace`), so the pose can be checked against what a shot hits.
@@ -181,6 +183,60 @@ fn poses() -> Vec<Pose> {
             state: |t| AnimState {
                 // A 0.8 s hop, apex about 0.3 m.
                 lift: (0.3 * (t * std::f32::consts::PI / 0.8).sin()).max(0.0),
+                time: t,
+                ..AnimState::default()
+            },
+        },
+        Pose {
+            label: "sprint",
+            stance: Stance::Stand,
+            state: |t| AnimState {
+                walk_phase: t * 9.0,
+                speed: 1.0,
+                sprint: 1.0,
+                time: t,
+                ..AnimState::default()
+            },
+        },
+        Pose {
+            label: "slide",
+            stance: Stance::Crouch,
+            state: |t| AnimState {
+                crouch: 1.0,
+                slide: 1.0,
+                speed: 1.0,
+                walk_phase: t * 9.0,
+                time: t,
+                ..AnimState::default()
+            },
+        },
+        Pose {
+            label: "sprint>slide",
+            stance: Stance::Crouch,
+            state: |t| {
+                // Sprinting, then into a slide and back up, every 2.4 s.
+                let k = (t % 2.4) / 2.4;
+                let slide = ((k - 0.3) / 0.12).clamp(0.0, 1.0) * ((0.85 - k) / 0.12).clamp(0.0, 1.0);
+                let sprint = 1.0 - ((k - 0.3) / 0.12).clamp(0.0, 1.0) * ((1.0 - k) / 0.1).clamp(0.0, 1.0);
+                AnimState {
+                    walk_phase: t * 9.0,
+                    speed: 1.0,
+                    sprint,
+                    slide,
+                    crouch: slide,
+                    time: t,
+                    ..AnimState::default()
+                }
+            },
+        },
+        Pose {
+            label: "sprint ADS",
+            stance: Stance::Stand,
+            state: |t| AnimState {
+                walk_phase: t * 9.0,
+                speed: 1.0,
+                sprint: 1.0,
+                aim: 1.0,
                 time: t,
                 ..AnimState::default()
             },
