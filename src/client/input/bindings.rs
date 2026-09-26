@@ -101,6 +101,10 @@ fn default_keys() -> [[Option<KeyInput>; 2]; ACTION_COUNT] {
     set(Fire, Some(KeyInput::Mouse(Mouse::Left)), None);
     set(AimDownSights, Some(KeyInput::Mouse(Mouse::Right)), None);
     set(HoldBreath, key(K::LeftShift), None);
+    // Mount on the thumb button, as many players set it in Call of Duty;
+    // melee on V, the long-standing PC default.
+    set(Mount, Some(KeyInput::Mouse(Mouse::Back)), key(K::X));
+    set(Melee, key(K::V), Some(KeyInput::Mouse(Mouse::Forward)));
     set(Reload, key(K::R), None);
     set(ThrowGrenade, key(K::G), Some(KeyInput::Mouse(Mouse::Middle)));
     set(Weapon1, key(K::Key1), None);
@@ -141,6 +145,10 @@ fn default_pad() -> [Option<PadInput>; ACTION_COUNT] {
         // breath while scoped (the same button, as in most shooters too).
         (Sprint, P::LeftStick),
         (HoldBreath, P::LeftStick),
+        // Call of Duty's layout: R3 strikes, and mounts while aiming at an
+        // edge that can take it.
+        (Melee, P::RightStick),
+        (Mount, P::RightStick),
         (ThrowGrenade, P::RightBumper),
         (Reload, P::West),
         (NextWeapon, P::North),
@@ -172,6 +180,8 @@ fn stance_pair(a: Action, b: Action) -> bool {
             | (Action::Prone, Action::Crouch)
             | (Action::Sprint, Action::HoldBreath)
             | (Action::HoldBreath, Action::Sprint)
+            | (Action::Mount, Action::Melee)
+            | (Action::Melee, Action::Mount)
     )
 }
 

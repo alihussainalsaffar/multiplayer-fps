@@ -1,28 +1,58 @@
 //! Keyboard and mouse inputs: what can be bound, what each is called in the
 //! settings file and on screen, and reading them from macroquad.
 
+use super::side_buttons::{self, Side};
 use macroquad::prelude::{
     get_keys_pressed, is_key_down, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed, KeyCode, MouseButton,
 };
 
-/// A mouse button macroquad reports. (It has no side buttons.)
+/// A mouse button. Left, right and middle come from macroquad; the side
+/// buttons (Mouse 4 "back", Mouse 5 "forward") from `side_buttons`, which
+/// reads them on Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mouse {
     Left,
     Right,
     Middle,
+    Back,
+    Forward,
 }
 
 impl Mouse {
-    fn button(self) -> MouseButton {
+    fn button(self) -> Option<MouseButton> {
         match self {
-            Mouse::Left => MouseButton::Left,
-            Mouse::Right => MouseButton::Right,
-            Mouse::Middle => MouseButton::Middle,
+            Mouse::Left => Some(MouseButton::Left),
+            Mouse::Right => Some(MouseButton::Right),
+            Mouse::Middle => Some(MouseButton::Middle),
+            Mouse::Back | Mouse::Forward => None,
         }
     }
 
-    pub const ALL: [Mouse; 3] = [Mouse::Left, Mouse::Right, Mouse::Middle];
+    fn side(self) -> Option<Side> {
+        match self {
+            Mouse::Back => Some(Side::Back),
+            Mouse::Forward => Some(Side::Forward),
+            _ => None,
+        }
+    }
+
+    fn down(self) -> bool {
+        match (self.button(), self.side()) {
+            (Some(button), _) => is_mouse_button_down(button),
+            (_, Some(side)) => side_buttons::down(side),
+            _ => false,
+        }
+    }
+
+    fn pressed(self) -> bool {
+        match (self.button(), self.side()) {
+            (Some(button), _) => is_mouse_button_pressed(button),
+            (_, Some(side)) => side_buttons::pressed(side),
+            _ => false,
+        }
+    }
+
+    pub const ALL: [Mouse; 5] = [Mouse::Left, Mouse::Right, Mouse::Middle, Mouse::Back, Mouse::Forward];
 }
 
 /// One keyboard-and-mouse input.
@@ -60,6 +90,8 @@ impl KeyInput {
             KeyInput::Mouse(Mouse::Left) => "MouseLeft".into(),
             KeyInput::Mouse(Mouse::Right) => "MouseRight".into(),
             KeyInput::Mouse(Mouse::Middle) => "MouseMiddle".into(),
+            KeyInput::Mouse(Mouse::Back) => "Mouse4".into(),
+            KeyInput::Mouse(Mouse::Forward) => "Mouse5".into(),
             KeyInput::WheelUp => "WheelUp".into(),
             KeyInput::WheelDown => "WheelDown".into(),
         }
@@ -72,6 +104,8 @@ impl KeyInput {
             "mouseleft" | "lmb" | "mouse1" | "leftmouse" => Some(KeyInput::Mouse(Mouse::Left)),
             "mouseright" | "rmb" | "mouse2" | "rightmouse" => Some(KeyInput::Mouse(Mouse::Right)),
             "mousemiddle" | "mmb" | "mouse3" | "middlemouse" => Some(KeyInput::Mouse(Mouse::Middle)),
+            "mouse4" | "mouseback" | "xbutton1" => Some(KeyInput::Mouse(Mouse::Back)),
+            "mouse5" | "mouseforward" | "xbutton2" => Some(KeyInput::Mouse(Mouse::Forward)),
             "wheelup" | "mwheelup" | "mousewheelup" => Some(KeyInput::WheelUp),
             "wheeldown" | "mwheeldown" | "mousewheeldown" => Some(KeyInput::WheelDown),
             "ctrl" | "control" | "lctrl" => Some(KeyInput::Key(KeyCode::LeftControl)),
@@ -104,6 +138,8 @@ impl KeyInput {
             KeyInput::Mouse(Mouse::Left) => return "LMB".into(),
             KeyInput::Mouse(Mouse::Right) => return "RMB".into(),
             KeyInput::Mouse(Mouse::Middle) => return "MMB".into(),
+            KeyInput::Mouse(Mouse::Back) => return "Mouse 4".into(),
+            KeyInput::Mouse(Mouse::Forward) => return "Mouse 5".into(),
             KeyInput::WheelUp => return "Wheel Up".into(),
             KeyInput::WheelDown => return "Wheel Down".into(),
             KeyInput::Key(key) => key,
@@ -169,7 +205,7 @@ impl KeyInput {
     pub fn down(self, wheel: f32) -> bool {
         match self {
             KeyInput::Key(key) => is_key_down(key),
-            KeyInput::Mouse(button) => is_mouse_button_down(button.button()),
+            KeyInput::Mouse(button) => button.down(),
             KeyInput::WheelUp => wheel > 0.0,
             KeyInput::WheelDown => wheel < 0.0,
         }
@@ -179,7 +215,7 @@ impl KeyInput {
     pub fn pressed(self, wheel: f32) -> bool {
         match self {
             KeyInput::Key(key) => is_key_pressed(key),
-            KeyInput::Mouse(button) => is_mouse_button_pressed(button.button()),
+            KeyInput::Mouse(button) => button.pressed(),
             KeyInput::WheelUp => wheel > 0.0,
             KeyInput::WheelDown => wheel < 0.0,
         }
@@ -199,7 +235,7 @@ pub fn captured(wheel: f32) -> Option<KeyInput> {
     if let Some(key) = keys.first() {
         return Some(KeyInput::Key(*key));
     }
-    if let Some(button) = Mouse::ALL.into_iter().find(|b| is_mouse_button_pressed(b.button())) {
+    if let Some(button) = Mouse::ALL.into_iter().find(|b| b.pressed()) {
         return Some(KeyInput::Mouse(button));
     }
     if wheel > 0.0 {
@@ -239,7 +275,11 @@ mod tests {
         assert_eq!(KeyInput::parse("3"), Some(KeyInput::Key(KeyCode::Key3)));
         assert_eq!(KeyInput::parse("ctrl"), Some(KeyInput::Key(KeyCode::LeftControl)));
         assert_eq!(KeyInput::parse("Escape"), None, "reserved for the menu");
-        assert_eq!(KeyInput::parse("Mouse4"), None, "macroquad reports no side buttons");
+        // The side buttons, read from the system on Windows.
+        assert_eq!(KeyInput::parse("Mouse4"), Some(KeyInput::Mouse(Mouse::Back)));
+        assert_eq!(KeyInput::parse("xbutton2"), Some(KeyInput::Mouse(Mouse::Forward)));
+        assert_eq!(KeyInput::Mouse(Mouse::Back).label(), "Mouse 4");
+        assert_eq!(KeyInput::parse(&KeyInput::Mouse(Mouse::Forward).config_name()), Some(KeyInput::Mouse(Mouse::Forward)));
         assert_eq!(KeyInput::Key(KeyCode::Key1).label(), "1");
         assert_eq!(KeyInput::Key(KeyCode::LeftControl).label(), "Left Ctrl");
         assert_eq!(KeyInput::Key(KeyCode::Kp5).label(), "Num 5");

@@ -21,6 +21,8 @@ pub enum Action {
     Walk,
     Fire,
     AimDownSights,
+    Mount,
+    Melee,
     HoldBreath,
     Reload,
     ThrowGrenade,
@@ -43,7 +45,7 @@ pub enum Action {
     ToggleStats,
 }
 
-pub const ACTION_COUNT: usize = 33;
+pub const ACTION_COUNT: usize = 35;
 
 /// In menu order. `Action as usize` indexes this table.
 pub const ALL_ACTIONS: [Action; ACTION_COUNT] = [
@@ -60,6 +62,8 @@ pub const ALL_ACTIONS: [Action; ACTION_COUNT] = [
     Action::Walk,
     Action::Fire,
     Action::AimDownSights,
+    Action::Mount,
+    Action::Melee,
     Action::HoldBreath,
     Action::Reload,
     Action::ThrowGrenade,
@@ -133,6 +137,8 @@ impl Action {
             Action::Walk => "walk",
             Action::Fire => "fire",
             Action::AimDownSights => "aim",
+            Action::Mount => "mount",
+            Action::Melee => "melee",
             Action::HoldBreath => "hold_breath",
             Action::Reload => "reload",
             Action::ThrowGrenade => "grenade",
@@ -176,6 +182,8 @@ impl Action {
             Action::Walk => "Walk quietly",
             Action::Fire => "Fire",
             Action::AimDownSights => "Aim down sights",
+            Action::Mount => "Mount on a wall edge (aimed)",
+            Action::Melee => "Melee",
             Action::HoldBreath => "Hold breath (scoped)",
             Action::Reload => "Reload",
             Action::ThrowGrenade => "Throw grenade",
@@ -206,7 +214,7 @@ impl Action {
             | Walk => {
                 Group::Movement
             }
-            Fire | AimDownSights | HoldBreath | Reload | ThrowGrenade => Group::Combat,
+            Fire | AimDownSights | Mount | Melee | HoldBreath | Reload | ThrowGrenade => Group::Combat,
             Weapon1 | Weapon2 | Weapon3 | Weapon4 | Weapon5 | NextWeapon | PrevWeapon | LastWeapon => Group::Weapons,
             Chat | QuickChat1 | QuickChat2 | QuickChat3 | QuickChat4 => Group::Communication,
             Scoreboard | Pause | ToggleVectorLook | ToggleStats => Group::Interface,

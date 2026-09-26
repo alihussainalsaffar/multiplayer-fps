@@ -6,7 +6,8 @@ use std::net::SocketAddr;
 use crate::game::movement::{collides, plausible_step_scaled};
 use crate::game::rng::Rng;
 use crate::game::trace::Target;
-use crate::game::{GameMode, Map, MatchPhase, Stance, Team, MAX_JUMP_HEIGHT, PLAYER_RADIUS};
+use crate::game::mount::mount_side;
+use crate::game::{Gait, GameMode, Map, MatchPhase, Stance, Team, MAX_JUMP_HEIGHT, PLAYER_RADIUS};
 use crate::protocol::{
     ClientMessage, Event, ServerInfo, ServerMessage, MAX_PLAYERS, PROTOCOL_VERSION,
 };
@@ -160,6 +161,7 @@ impl World {
                     lift,
                     aim,
                     gait,
+                    mount,
                 },
                 Some(id),
             ) => {
@@ -171,7 +173,21 @@ impl World {
                         player.set_gait(gait, now);
                     }
                 }
-                self.moved(id, seq, (x, y), (yaw, pitch), (stance, lift), now)
+                self.moved(id, seq, (x, y), (yaw, pitch), (stance, lift), now);
+                // A mount only counts where the map really has an edge to
+                // brace on, aimed and not on the run.
+                let maze = &self.map.maze;
+                if let Some(player) = self.players.get_mut(&id) {
+                    player.mounted = mount
+                        && player.alive
+                        && player.aiming
+                        && player.stance != Stance::Prone
+                        && matches!(player.gait, Gait::Run | Gait::Walk)
+                        && mount_side(maze, (player.x, player.y), player.yaw).is_some();
+                }
+            }
+            (ClientMessage::Melee { yaw, pitch }, Some(id)) => {
+                self.melee(id, yaw, pitch, now);
             }
             (ClientMessage::Throw { yaw, pitch }, Some(id)) => {
                 self.throw(id, yaw, pitch, now);

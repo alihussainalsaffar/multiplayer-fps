@@ -136,7 +136,7 @@ fn the_blast_frags_with_the_grenade_flag_and_the_weapon_in_hand() {
     assert!(seen.iter().any(|e| matches!(e,
         Event::Hit { shooter, victim: v, headshot: false, .. } if *shooter == thrower && *v == victim)));
     assert!(seen.iter().any(|e| matches!(e,
-        Event::Kill { killer, victim: v, weapon: Weapon::Railgun, headshot: false, grenade: true }
+        Event::Kill { killer, victim: v, weapon: Weapon::Railgun, headshot: false, grenade: true, melee: false }
             if *killer == thrower && *v == victim)));
     assert!(
         w.take_log()

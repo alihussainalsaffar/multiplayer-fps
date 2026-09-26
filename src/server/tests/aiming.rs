@@ -16,6 +16,7 @@ fn aim_msg(w: &World, id: u32, seq: u32, aim: bool) -> ClientMessage {
         lift: 0.0,
         aim,
         gait: crate::game::Gait::Run,
+        mount: false,
     }
 }
 

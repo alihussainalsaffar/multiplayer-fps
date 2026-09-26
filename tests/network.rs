@@ -273,6 +273,7 @@ fn movement_is_broadcast_and_stale_or_impossible_moves_are_refused() {
         lift: 0.0,
         aim: false,
         gait: mfps::game::Gait::Run,
+        mount: false,
         seq,
         x,
         y,

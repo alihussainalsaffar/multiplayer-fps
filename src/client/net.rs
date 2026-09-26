@@ -319,6 +319,7 @@ impl Net {
                 lift: me.lift,
                 aim: me.aiming,
                 gait: me.gait,
+                mount: me.mounted.is_some(),
             });
         }
         if self.last_ping.elapsed() >= PING_EVERY {

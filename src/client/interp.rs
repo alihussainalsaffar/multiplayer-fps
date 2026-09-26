@@ -40,6 +40,7 @@ struct Track {
     aim: f32,
     sprint: f32,
     slide: f32,
+    melee: f32,
     last: Option<(f32, f32)>,
     step_distance: f32,
 }
@@ -88,6 +89,11 @@ impl Interp {
     /// A player fired: kick their arms for the animation.
     pub fn recoil(&mut self, id: u32) {
         self.tracks.entry(id).or_default().recoil = 1.0;
+    }
+
+    /// A player swung a melee strike: play it on their body.
+    pub fn melee(&mut self, id: u32) {
+        self.tracks.entry(id).or_default().melee = 1.0;
     }
 
     /// The server time at which to draw other players.
@@ -147,6 +153,7 @@ impl Interp {
             // Stride length sets the leg swing rate, so feet do not skate.
             track.walk_phase += moved * 7.0;
             track.recoil = (track.recoil - dt * 5.0).max(0.0);
+            track.melee = (track.melee - dt / crate::game::mount::MELEE_TIME).max(0.0);
             // Ease between stances over about a sixth of a second.
             let ease = (dt * STANCE_EASE).min(1.0);
             let (want_crouch, want_prone) = match newer.stance {
@@ -203,6 +210,7 @@ impl Interp {
                     aim: track.aim,
                     sprint: track.sprint,
                     slide: track.slide,
+                    melee: track.melee,
                 },
             });
         }

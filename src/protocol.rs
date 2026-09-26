@@ -1,4 +1,4 @@
-//! The UDP wire protocol, version 5: one plain-text message per datagram.
+//! The UDP wire protocol, version 6: one plain-text message per datagram.
 //!
 //! Text rather than binary on purpose: every packet can be read by eye in a
 //! capture, which made the protocol easy to build and is easy to audit. Fields
@@ -7,16 +7,18 @@
 //!
 //! Client -> server
 //!   JOIN name skin              ask to join
-//!   POS seq x y yaw pitch stance lift aim gait
+//!   POS seq x y yaw pitch stance lift aim gait mount
 //!                               where I am; seq lets the server drop stale
 //!                               ones, stance 0/1/2 stand/crouch/prone, lift
 //!                               how high off the floor a jump has me, aim 1
 //!                               while I hold aim-down-sights, gait 0/1/2/3
-//!                               walk/run/sprint/slide
+//!                               walk/run/sprint/slide, mount 1 while braced
+//!                               on a wall edge
 //!   FIRE yaw pitch view         I pulled the trigger aiming here, seeing the
 //!                               world as it was at server time `view` (ms),
 //!                               so the server can rewind for lag compensation
 //!   THROW yaw pitch             throw a frag grenade
+//!   MELEE yaw pitch             a melee strike
 //!   SWITCH weapon               change weapon (0..=4)
 //!   RELOAD
 //!   CHAT team text              team 1: my team only
@@ -28,7 +30,8 @@
 //! Server -> client
 //!   WELCOME protocol id mode <map>          accepted; the whole map follows
 //!   SNAP seq ms phase time teams players pickups projectiles events
-//!   SHOT shooter weapon seed x y z yaw pitch aimed
+//!   SHOT shooter weapon seed x y z yaw pitch hold
+//!                               hold 0 hip, 1 aimed, 2 aimed and mounted
 //!   PONG stamp
 //!   INFO protocol mode players max map      for the LAN browser
 //!   FULL | REFUSED reason
@@ -44,7 +47,7 @@ use crate::game::{GameMode, Gait, Map, MatchPhase, Stance, Team, Weapon};
 
 pub const DEFAULT_PORT: u16 = 34254;
 pub const MAX_PLAYERS: usize = 16;
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// `PlayerSnap::flags` bits.
 pub const FLAG_ALIVE: u8 = 1;
@@ -75,11 +78,15 @@ pub enum ClientMessage {
         /// Walking, running, sprinting or sliding: sets the speed the
         /// server's movement check allows.
         gait: Gait,
+        /// Braced on a wall edge (the server checks the geometry itself).
+        mount: bool,
     },
     /// `view_ms` is the server time the shooter's screen showed when they
     /// fired (their interpolation point), for lag compensation.
     Fire { yaw: f32, pitch: f32, view_ms: u32 },
     Throw { yaw: f32, pitch: f32 },
+    /// A melee strike along this aim.
+    Melee { yaw: f32, pitch: f32 },
     Switch { weapon: Weapon },
     Reload,
     Chat { team: bool, text: String },
@@ -174,13 +181,15 @@ pub struct RocketSnap {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// `killer == victim` is a suicide (your own rocket); `killer == 0` is the world.
-    /// `grenade`: a frag grenade did it (`weapon` is then what was in hand).
+    /// `grenade`: a frag grenade did it (`weapon` is then what was in hand);
+    /// `melee`: a melee strike did it.
     Kill {
         killer: u32,
         victim: u32,
         weapon: Weapon,
         headshot: bool,
         grenade: bool,
+        melee: bool,
     },
     /// Damage dealt: drives hit markers for the shooter and the damage-direction
     /// arrow for the victim.
@@ -197,6 +206,8 @@ pub enum Event {
     Explosion { x: f32, y: f32, z: f32 },
     /// `team`: meant for the speaker's team; other clients do not show it.
     Chat { player: u32, team: bool, text: String },
+    /// Someone swung a melee strike (hit or not): for the animation and sound.
+    Swing { player: u32 },
     /// Server text for everyone: joins, leaves, match start and end.
     Announce { text: String },
 }
@@ -237,6 +248,8 @@ pub struct Shot {
     pub pitch: f32,
     /// Fired with the sights fully up: the tighter aimed spread.
     pub aimed: bool,
+    /// ...and braced on a mount: tighter still.
+    pub mounted: bool,
 }
 
 /// What a LAN browser lists for one server.
@@ -332,8 +345,9 @@ impl ClientMessage {
                 lift,
                 aim,
                 gait,
+                mount,
             } => format!(
-                "POS {seq} {} {} {} {} {} {} {} {}",
+                "POS {seq} {} {} {} {} {} {} {} {} {}",
                 num(*x),
                 num(*y),
                 num(*yaw),
@@ -341,7 +355,8 @@ impl ClientMessage {
                 stance.code(),
                 num(*lift),
                 flag(*aim),
-                gait.code()
+                gait.code(),
+                flag(*mount)
             ),
             ClientMessage::Fire {
                 yaw,
@@ -349,6 +364,7 @@ impl ClientMessage {
                 view_ms,
             } => format!("FIRE {} {} {view_ms}", num(*yaw), num(*pitch)),
             ClientMessage::Throw { yaw, pitch } => format!("THROW {} {}", num(*yaw), num(*pitch)),
+            ClientMessage::Melee { yaw, pitch } => format!("MELEE {} {}", num(*yaw), num(*pitch)),
             ClientMessage::Switch { weapon } => format!("SWITCH {}", weapon.index()),
             ClientMessage::Reload => "RELOAD".to_string(),
             ClientMessage::Chat { team, text } => format!("CHAT {} {}", flag(*team), escape(text)),
@@ -383,6 +399,7 @@ impl ClientMessage {
                 lift: parse_f32(words.next()?)?,
                 aim: parse_flag(words.next()?)?,
                 gait: Gait::from_code(words.next()?.parse().ok()?)?,
+                mount: parse_flag(words.next()?)?,
             },
             "FIRE" => ClientMessage::Fire {
                 yaw: parse_f32(words.next()?)?,
@@ -390,6 +407,10 @@ impl ClientMessage {
                 view_ms: words.next()?.parse().ok()?,
             },
             "THROW" => ClientMessage::Throw {
+                yaw: parse_f32(words.next()?)?,
+                pitch: parse_f32(words.next()?)?,
+            },
+            "MELEE" => ClientMessage::Melee {
                 yaw: parse_f32(words.next()?)?,
                 pitch: parse_f32(words.next()?)?,
             },
@@ -522,11 +543,13 @@ impl EventEntry {
                 weapon,
                 headshot,
                 grenade,
+                melee,
             } => format!(
-                "{id}:K:{killer}:{victim}:{}:{}:{}",
+                "{id}:K:{killer}:{victim}:{}:{}:{}:{}",
                 weapon.index(),
                 flag(*headshot),
-                flag(*grenade)
+                flag(*grenade),
+                flag(*melee)
             ),
             Event::Hit {
                 shooter,
@@ -542,6 +565,7 @@ impl EventEntry {
             Event::Chat { player, team, text } => {
                 format!("{id}:C:{player}:{}:{}", flag(*team), escape(text))
             }
+            Event::Swing { player } => format!("{id}:M:{player}"),
             Event::Announce { text } => format!("{id}:A:{}", escape(text)),
         }
     }
@@ -552,13 +576,20 @@ impl EventEntry {
         let arity = |n: usize| (f.len() == n).then_some(());
         let event = match *f.get(1)? {
             "K" => {
-                arity(7)?;
+                arity(8)?;
                 Event::Kill {
                     killer: f[2].parse().ok()?,
                     victim: f[3].parse().ok()?,
                     weapon: Weapon::from_index(f[4].parse().ok()?)?,
                     headshot: parse_flag(f[5])?,
                     grenade: parse_flag(f[6])?,
+                    melee: parse_flag(f[7])?,
+                }
+            }
+            "M" => {
+                arity(3)?;
+                Event::Swing {
+                    player: f[2].parse().ok()?,
                 }
             }
             "H" => {
@@ -687,7 +718,11 @@ impl ServerMessage {
                 num(shot.origin.2),
                 num(shot.yaw),
                 num(shot.pitch),
-                flag(shot.aimed)
+                match (shot.aimed, shot.mounted) {
+                    (true, true) => "2",
+                    (true, false) => "1",
+                    _ => "0",
+                }
             ),
             ServerMessage::Pong { stamp } => format!("PONG {stamp}"),
             ServerMessage::Info(info) => format!(
@@ -730,7 +765,12 @@ impl ServerMessage {
                     origin: (parse_f32(rest[3])?, parse_f32(rest[4])?, parse_f32(rest[5])?),
                     yaw: parse_f32(rest[6])?,
                     pitch: parse_f32(rest[7])?,
-                    aimed: parse_flag(rest[8])?,
+                    aimed: matches!(rest[8], "1" | "2"),
+                    mounted: match rest[8] {
+                        "0" | "1" => false,
+                        "2" => true,
+                        _ => return None,
+                    },
                 }))
             }
             "PONG" if rest.len() == 1 => Some(ServerMessage::Pong {
@@ -810,7 +850,12 @@ mod tests {
                         weapon: Weapon::Railgun,
                         headshot: true,
                         grenade: false,
+                        melee: true,
                     },
+                },
+                EventEntry {
+                    id: 47,
+                    event: Event::Swing { player: 3 },
                 },
                 EventEntry {
                     id: 41,
@@ -877,6 +922,11 @@ mod tests {
                 lift: 0.25,
                 aim: true,
                 gait: Gait::Slide,
+                mount: true,
+            },
+            ClientMessage::Melee {
+                yaw: 1.5,
+                pitch: -0.25,
             },
             ClientMessage::Fire {
                 yaw: 3.125,
@@ -984,6 +1034,7 @@ mod tests {
             yaw: 1.25,
             pitch: -0.125,
             aimed: true,
+            mounted: false,
         };
         let Some(ServerMessage::Shot(back)) = ServerMessage::decode(&ServerMessage::Shot(shot.clone()).encode())
         else {

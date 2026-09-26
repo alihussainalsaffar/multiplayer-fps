@@ -687,6 +687,7 @@ async fn run(args: Args) {
                 yaw: me.yaw + jitter(&mut rng, 0.55),
                 pitch: me.pitch + jitter(&mut rng, 0.5),
                 aimed: false,
+                mounted: false,
             };
             events.push(FxEvent::Shot { shot, mine: true });
             if seed.is_multiple_of(13) && t < 6.0 {
@@ -717,6 +718,7 @@ async fn run(args: Args) {
                 yaw: me.yaw,
                 pitch: me.pitch,
                 aimed: me.aimed(),
+                mounted: false,
             };
             if me.weapon == Weapon::Rocket {
                 rocket_id += 1;
@@ -751,6 +753,7 @@ async fn run(args: Args) {
                 weapon: Weapon::Pistol,
                 headshot: false,
                 grenade: false,
+                melee: false,
             });
         }
         for (i, bot) in bots.iter_mut().enumerate() {
@@ -908,6 +911,7 @@ async fn run(args: Args) {
                     yaw: r.yaw + (rng.next() - 0.5) * 0.2,
                     pitch: r.pitch,
                     aimed: false,
+                    mounted: false,
                 },
                 mine: false,
             });
@@ -937,6 +941,7 @@ async fn run(args: Args) {
                     yaw: r.yaw,
                     pitch: r.pitch,
                     aimed: false,
+                    mounted: false,
                 },
                 mine: false,
             });

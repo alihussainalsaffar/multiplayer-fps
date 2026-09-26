@@ -23,6 +23,7 @@
 
 use std::collections::VecDeque;
 
+use crate::game::mount::MELEE_COOLDOWN;
 use crate::game::movement::slide;
 use crate::game::projectile::{GRENADE_SPEED, THROW_LIFT};
 use crate::game::rng::Rng;
@@ -140,6 +141,8 @@ const MAX_STEP: f32 = 0.25;
 const CROUCH_RANGE: f32 = 6.0;
 /// ...on this share of the enemies it engages there.
 const CROUCH_CHANCE: f32 = 0.4;
+/// Bots strike instead of shooting at enemies closer than this.
+const MELEE_REACH: f32 = 1.1;
 /// Bots aim down the sights at enemies further than this.
 const ADS_RANGE: f32 = 6.0;
 /// Grenades go at enemies this far away: well beyond its own blast (a
@@ -395,6 +398,8 @@ pub struct BotAction {
     /// Walking, running, sprinting or sliding. The server gives the gait the
     /// same rules and speed limits as a player's, and (x, y) keeps to them.
     pub gait: Gait,
+    /// A melee strike along `yaw` (an enemy at arm's length).
+    pub melee: bool,
 }
 
 pub struct Bot {
@@ -426,6 +431,8 @@ pub struct Bot {
     /// Whether to take a knee against the current target.
     crouch_on_target: bool,
     throw_wait: f32,
+    /// Seconds until the next melee strike.
+    melee_wait: f32,
     /// An enemy friends are already fighting, which this bot is working
     /// round to flank, and how long it keeps at that before joining in.
     flank: Option<u32>,
@@ -488,6 +495,7 @@ impl Bot {
             airborne: None,
             crouch_on_target: false,
             throw_wait: THROW_PAUSE * 0.5,
+            melee_wait: 0.0,
             flank: None,
             flank_left: 0.0,
             last_health: None,
@@ -596,6 +604,7 @@ impl Bot {
         self.trigger_pause -= dt;
         self.weapon_hold -= dt;
         self.throw_wait -= dt;
+        self.melee_wait -= dt;
         self.flank_left -= dt;
         self.hurt_left -= dt;
         self.slide_wait -= dt;
@@ -646,6 +655,7 @@ impl Bot {
             lift: 0.0,
             aim: false,
             gait: Gait::Run,
+            melee: false,
         };
         let wants_health = view.health < LOW_HEALTH && !view.health_pickups.is_empty();
 
@@ -814,6 +824,18 @@ impl Bot {
             action.yaw = self.yaw;
             action.pitch = throw_pitch(distance);
             self.throw_wait = THROW_PAUSE * self.rng.range(0.8, 1.2);
+            return;
+        }
+        // At arm's length, strike rather than shoot: it is quicker and, from
+        // behind, final.
+        if self.reaction_left <= 0.0
+            && self.melee_wait <= 0.0
+            && distance < MELEE_REACH
+            && angle_difference(want_yaw, self.yaw).abs() < 0.5
+        {
+            action.melee = true;
+            (action.yaw, action.pitch) = (want_yaw, self.pitch);
+            self.melee_wait = MELEE_COOLDOWN * self.rng.range(1.2, 1.8);
             return;
         }
         let loaded = view.slot(view.weapon).mag > 0;

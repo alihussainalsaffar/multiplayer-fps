@@ -308,6 +308,7 @@ impl Sim {
             weapon,
             headshot,
             grenade: false,
+            melee: false,
         });
     }
 
@@ -375,6 +376,7 @@ impl Sim {
                                 yaw: s.me.yaw,
                                 pitch: 0.0,
                                 aimed: false,
+                                mounted: false,
                             },
                             mine: true,
                         });
@@ -468,6 +470,7 @@ impl Sim {
                         weapon: Weapon::Smg,
                         headshot: false,
                         grenade: true,
+                        melee: false,
                     });
                     fx.push(FxEvent::Kill {
                         killer: 7,
@@ -475,6 +478,7 @@ impl Sim {
                         weapon: Weapon::Railgun,
                         headshot: true,
                         grenade: false,
+                        melee: false,
                     });
                 }
                 if self.at(4.2, dt) {

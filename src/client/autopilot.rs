@@ -94,8 +94,10 @@ impl Autopilot {
             // Crouch to steady long shots now and then; lob a grenade at a
             // middle distance when one is ready.
             intent.crouch = distance > 7.0 && (state.time * 0.3).sin() > 0.3;
-            // Sights up for anything but point blank, as a player would.
+            // Sights up for anything but point blank, as a player would, and
+            // a strike at arm's length.
             intent.aim = distance > 4.0 && state.me.weapon != Weapon::Rocket;
+            intent.melee = distance < 1.1;
             if (5.0..9.0).contains(&distance) && self.grenade_in <= 0.0 && state.me.grenades > 0 {
                 intent.throw_grenade = true;
                 self.grenade_in = self.rng.range(8.0, 14.0);

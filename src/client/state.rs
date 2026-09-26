@@ -8,6 +8,7 @@
 
 use macroquad::math::{vec3, Vec2, Vec3};
 
+use crate::game::mount::MountSide;
 use crate::game::weapons::aim_dir;
 use crate::game::projectile::GRENADES_START;
 use crate::game::{GameMode, Gait, Map, MatchPhase, PickupKind, Stance, Weapon, EYE_HEIGHT};
@@ -75,6 +76,15 @@ pub struct LocalPlayer {
     pub sprint: f32,
     /// Slide progress: 1 as a slide starts, falling to 0 as it ends.
     pub slide: f32,
+    /// Braced on a wall edge, and on which side the edge is (for the lean).
+    pub mounted: Option<MountSide>,
+    /// 0..1 eased blend toward the mounted pose, for drawing.
+    pub mount: f32,
+    /// Aimed at an edge that can take a mount right now (the HUD's prompt).
+    pub can_mount: bool,
+    /// Melee strike progress: 1 as a strike starts, falling to 0 over
+    /// MELEE_TIME, for the viewmodel.
+    pub melee: f32,
 }
 
 impl LocalPlayer {
@@ -109,6 +119,10 @@ impl LocalPlayer {
             gait: Gait::Run,
             sprint: 0.0,
             slide: 0.0,
+            mounted: None,
+            mount: 0.0,
+            can_mount: false,
+            melee: 0.0,
         }
     }
 
@@ -289,7 +303,11 @@ pub enum FxEvent {
         headshot: bool,
         /// A frag grenade did it.
         grenade: bool,
+        /// A melee strike did it.
+        melee: bool,
     },
+    /// Someone swung a melee strike (ours is emitted the moment we swing).
+    Melee { player: u32 },
     Pickup {
         player: u32,
         spot: u16,

@@ -257,9 +257,20 @@ pub fn aim_dir(yaw: f32, pitch: f32) -> Vec3 {
 /// which tightens the cone): the server resolves damage with it and each
 /// client draws the same pattern of tracers from it.
 pub fn pellet_directions(weapon: Weapon, yaw: f32, pitch: f32, seed: u64, aimed: bool) -> Vec<Vec3> {
+    pellets_held(weapon, yaw, pitch, seed, aimed, false)
+}
+
+/// `pellet_directions` for a shot fired aimed and braced on a mount, which
+/// tightens the aimed cone further (MOUNT_SPREAD).
+pub fn pellets_held(weapon: Weapon, yaw: f32, pitch: f32, seed: u64, aimed: bool, mounted: bool) -> Vec<Vec3> {
     let spec = weapon.spec();
     let dir = aim_dir(yaw, pitch);
-    let spread = spec.spread * if aimed { spec.ads_spread } else { 1.0 };
+    let hold = match (aimed, mounted) {
+        (true, true) => spec.ads_spread * super::mount::MOUNT_SPREAD,
+        (true, false) => spec.ads_spread,
+        _ => 1.0,
+    };
+    let spread = spec.spread * hold;
     if spread <= 0.0 {
         return vec![dir; spec.pellets as usize];
     }

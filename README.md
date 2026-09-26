@@ -73,6 +73,12 @@ Enter Name: alice
   - Look sensitivity is matched to the zoom, with its own multiplier in Settings → Controls.
   - The server times the aim-in itself, so the tighter spread can't be faked.
   - Other players (bots included) visibly raise their guns when they aim.
+- **Mount** (Mouse 4 or X / R3 while aiming), Call of Duty style:
+  - Aim beside a wall edge (a doorway, a corridor corner) with a view past it and brace the gun on the edge.
+  - Mounted, you stay put, your aim is limited to an arc, the scope barely sways, the gun hardly kicks, and shots tighten further.
+  - The server checks the edge itself, so it can't be faked.
+  - A prompt shows when a mount is possible. Moving, jumping, sprinting or lowering the sights unmounts.
+- **Melee** (V or Mouse 5 / R3): a quick strike with the gun and a short lunge. Two hits from the front kill; one from behind kills outright, and a melee kill earns **Humiliation**. Bots use it too.
 - **Frag grenades** (G / RB). They arc, bounce off walls and go off after 2.4 s. You carry up to 4, and ammo pickups give one more.
 - **Walk, run, sprint, slide, jump, crouch and prone:**
   - **Sprint** (Shift / L3) is 1.5× speed, standing and moving forward. You can't shoot mid-sprint, and the gun takes a moment to come up.
@@ -132,6 +138,8 @@ Enter Name: alice
 | Move / look | WASD + mouse (arrows turn) | left / right stick |
 | Fire | left mouse button | RT |
 | Aim down sights | right mouse button | LT |
+| Mount on a wall edge (aimed) | Mouse 4 or X | R3 while aiming at an edge |
+| Melee | V or Mouse 5 | R3 |
 | Hold breath (scoped) | Left Shift | L3 (click left stick) |
 | Jump | Space | A |
 | Sprint (crouch while sprinting to slide) | Left Shift | L3 |
@@ -197,14 +205,14 @@ cargo run --release --bin server -- --maze mazes/custom.map
 
 `--help` lists every key.
 
-## Protocol (version 5)
+## Protocol (version 6)
 
 One plain-text message per UDP datagram, readable in any packet capture.
 
 | Direction | Message | Meaning |
 |---|---|---|
 | C→S | `JOIN name skin` | Ask to join |
-| C→S | `POS seq x y yaw pitch stance lift aim gait` | Where I am, 30/s. The server drops stale sequence numbers, walls, speeds that are too fast, and moves into other players. |
+| C→S | `POS seq x y yaw pitch stance lift aim gait mount` | Where I am, 30/s. The server drops stale sequence numbers, walls, speeds that are too fast, and moves into other players. |
 | C→S | `FIRE yaw pitch view` | Trigger pulled. `view` = the server time my screen showed, for lag compensation. |
 | C→S | `THROW yaw pitch` | Frag grenade |
 | C→S | `SWITCH w`, `RELOAD`, `CHAT team text`, `PING stamp rtt`, `DISCOVER`, `BYE` | |

@@ -7,6 +7,7 @@ mod combat;
 mod grenades;
 mod joining;
 mod lag;
+mod melee;
 mod match_flow;
 mod misc;
 mod movement;

@@ -302,6 +302,9 @@ pub struct AnimState {
     /// 0..1 blend toward a slide: sat back low, the leading leg out in
     /// front, the other folded under, one hand down.
     pub slide: f32,
+    /// Melee strike progress: 1 as the strike starts, falling to 0 over
+    /// `game::mount::MELEE_TIME` (a butt-stroke with the gun).
+    pub melee: f32,
 }
 
 /// A solved pose: one transform per part (the thigh's, for a leg), one per

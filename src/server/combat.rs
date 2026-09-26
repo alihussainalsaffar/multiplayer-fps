@@ -5,10 +5,13 @@
 //! Hitscan is traced against everyone as the shooter saw them (see
 //! `history`), each in their own stance and jump.
 
-use macroquad::math::Vec3;
+use macroquad::math::{vec2, Vec3};
 
 use crate::game::trace::{self, Zone};
-use crate::game::weapons::pellet_directions;
+
+use crate::game::mount::{melee_damage, MELEE_COOLDOWN, MELEE_TIME};
+use crate::game::trace::clear_line;
+use crate::game::weapons::pellets_held;
 use crate::game::{absorb, GameMode, MatchPhase, Weapon, RESPAWN_DELAY, WARMUP_RESPAWN_DELAY};
 use crate::protocol::{Event, ServerMessage, Shot};
 
@@ -23,6 +26,8 @@ pub(crate) struct Cause {
     pub headshot: bool,
     /// A frag grenade; `weapon` is then what the thrower had in hand.
     pub grenade: bool,
+    /// A melee strike; `weapon` is then what the attacker had in hand.
+    pub melee: bool,
 }
 
 impl Cause {
@@ -31,6 +36,7 @@ impl Cause {
             weapon,
             headshot,
             grenade: false,
+            melee: false,
         }
     }
 
@@ -39,6 +45,16 @@ impl Cause {
             weapon: in_hand,
             headshot: false,
             grenade: true,
+            melee: false,
+        }
+    }
+
+    pub fn melee(in_hand: Weapon) -> Cause {
+        Cause {
+            weapon: in_hand,
+            headshot: false,
+            grenade: false,
+            melee: true,
         }
     }
 }
@@ -86,6 +102,7 @@ impl World {
         // or higher up.
         let eye = player.eye();
         let aimed = player.aimed(now);
+        let mounted = aimed && player.mounted;
 
         let seed = self.rng.next_u64();
         self.outbox
@@ -97,6 +114,7 @@ impl World {
                 yaw,
                 pitch,
                 aimed,
+                mounted,
             })));
 
         if weapon.is_projectile() {
@@ -104,7 +122,48 @@ impl World {
         } else {
             // Never further back than MAX_REWIND, never in the future.
             let view = view.map(|at| at.clamp(now - MAX_REWIND, now));
-            self.hitscan(id, weapon, eye, (yaw, pitch), (seed, aimed), view, now);
+            self.hitscan(id, weapon, eye, (yaw, pitch), (seed, aimed, mounted), view, now);
+        }
+        true
+    }
+
+    /// A melee strike: whoever is in reach in front of the attacker, nearest
+    /// first, takes MELEE_DAMAGE, or dies at once if struck from behind.
+    /// Everyone is told a strike happened, hit or miss, for the animation.
+    /// Returns whether a strike went out (it is on a cooldown).
+    pub(super) fn melee(&mut self, id: u32, yaw: f32, pitch: f32, now: f64) -> bool {
+        if self.phase == MatchPhase::Ended {
+            return false;
+        }
+        let Some(player) = self.players.get_mut(&id) else {
+            return false;
+        };
+        if !player.alive || now < player.next_melee {
+            return false;
+        }
+        player.next_melee = now + MELEE_COOLDOWN as f64;
+        // The gun is busy while the strike lands.
+        player.next_fire = player.next_fire.max(now + MELEE_TIME as f64);
+        player.protected_until = player.protected_until.min(now);
+        player.yaw = yaw;
+        player.pitch = pitch.clamp(-MAX_PITCH, MAX_PITCH);
+        let (from, in_hand, team) = (vec2(player.x, player.y), player.weapon, player.team);
+        let teams = self.config.mode.has_teams();
+
+        let victim = self
+            .players
+            .values()
+            .filter(|p| p.alive && p.id != id && !(teams && p.team == team))
+            .filter_map(|p| {
+                let at = vec2(p.x, p.y);
+                let damage = melee_damage(from, yaw, at, p.yaw)?;
+                clear_line(&self.map.maze, from, at).then_some((p.id, damage, from.distance(at)))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+
+        self.events.push(Event::Swing { player: id }, now);
+        if let Some((victim, damage, _)) = victim {
+            self.hurt(id, victim, damage, Cause::melee(in_hand), now);
         }
         true
     }
@@ -129,7 +188,7 @@ impl World {
         weapon: Weapon,
         eye: Vec3,
         (yaw, pitch): (f32, f32),
-        (seed, aimed): (u64, bool),
+        (seed, aimed, mounted): (u64, bool, bool),
         view: Option<f64>,
         now: f64,
     ) {
@@ -140,7 +199,7 @@ impl World {
         }
         // (victim, damage summed over pellets, any pellet in the head)
         let mut struck: Vec<(u32, i32, bool)> = Vec::new();
-        for dir in pellet_directions(weapon, yaw, pitch, seed, aimed) {
+        for dir in pellets_held(weapon, yaw, pitch, seed, aimed, mounted) {
             let shot = trace::trace(
                 &self.map.maze,
                 eye,
@@ -237,10 +296,11 @@ impl World {
         }
 
         let (killer_name, victim_name) = (self.name_of(killer), self.name_of(victim_id));
-        let how = match (cause.grenade, cause.headshot) {
-            (true, _) => "grenade".to_string(),
-            (false, true) => format!("{}, headshot", cause.weapon.code()),
-            (false, false) => cause.weapon.code().to_string(),
+        let how = match (cause.grenade, cause.melee, cause.headshot) {
+            (true, _, _) => "grenade".to_string(),
+            (_, true, _) => "melee".to_string(),
+            (false, false, true) => format!("{}, headshot", cause.weapon.code()),
+            (false, false, false) => cause.weapon.code().to_string(),
         };
         self.log.push(if killer == victim_id {
             format!("kill: {victim_name} blew themselves up ({how})")
@@ -254,6 +314,7 @@ impl World {
                 weapon: cause.weapon,
                 headshot: cause.headshot,
                 grenade: cause.grenade,
+                melee: cause.melee,
             },
             now,
         );

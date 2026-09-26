@@ -27,7 +27,7 @@ pub enum Medal {
     Rampage,
     Unstoppable,
     Godlike,
-    /// A frag with the pistol: the weapon everyone starts with.
+    /// A melee kill: beaten, not shot.
     Humiliation,
     /// Killed the player who was on a spree.
     Shutdown,
@@ -290,8 +290,9 @@ impl Stats {
                 victim,
                 weapon,
                 headshot,
+                melee,
                 ..
-            } => self.kill(*killer, *victim, *weapon, *headshot, me, state.time),
+            } => self.kill(*killer, *victim, (*weapon, *headshot, *melee), me, state.time),
             FxEvent::PhaseChanged { phase } => {
                 if *phase == MatchPhase::Live {
                     // A fresh match: new counters, and first blood is up again.
@@ -307,7 +308,7 @@ impl Stats {
         }
     }
 
-    fn kill(&mut self, killer: u32, victim: u32, weapon: Weapon, headshot: bool, me: u32, now: f32) {
+    fn kill(&mut self, killer: u32, victim: u32, (weapon, headshot, melee): (Weapon, bool, bool), me: u32, now: f32) {
         let first = !self.blood_drawn && killer != victim && killer != 0;
         if killer != victim && killer != 0 {
             self.blood_drawn = true;
@@ -337,7 +338,7 @@ impl Stats {
         if first {
             self.earned.push(Medal::FirstBlood);
         }
-        if weapon == Weapon::Pistol {
+        if melee {
             self.earned.push(Medal::Humiliation);
         }
         if self.others_streaks.remove(&victim).is_some_and(|s| s >= 5) {
@@ -384,6 +385,7 @@ mod tests {
             weapon,
             headshot,
             grenade: false,
+            melee: false,
         }
     }
 
@@ -457,6 +459,7 @@ mod tests {
                 yaw: 0.0,
                 pitch: 0.0,
                 aimed: false,
+                mounted: false,
             },
             mine: true,
         };
@@ -482,7 +485,19 @@ mod tests {
         stats.handle(&kill(1, 2, Weapon::Pistol, true), &s);
         let medals = stats.take_medals();
         assert_eq!(medals.first(), Some(&Medal::FirstBlood));
-        assert!(medals.contains(&Medal::Headshot) && medals.contains(&Medal::Humiliation));
+        assert!(medals.contains(&Medal::Headshot));
+        assert!(!medals.contains(&Medal::Humiliation), "a pistol kill is no humiliation");
+        // A melee kill is.
+        let beaten = FxEvent::Kill {
+            killer: 1,
+            victim: 3,
+            weapon: Weapon::Smg,
+            headshot: false,
+            grenade: false,
+            melee: true,
+        };
+        stats.handle(&beaten, &s);
+        assert!(stats.take_medals().contains(&Medal::Humiliation));
     }
 
     #[test]

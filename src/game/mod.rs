@@ -7,6 +7,7 @@
 
 pub mod arena;
 pub mod map;
+pub mod mount;
 pub mod movement;
 pub mod projectile;
 pub mod rng;

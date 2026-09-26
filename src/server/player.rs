@@ -67,6 +67,10 @@ pub(crate) struct Player {
     pub gait_changed: f64,
     /// When the current slide began.
     pub slide_started: f64,
+    /// Braced on a wall edge (reported, and checked against the map), and
+    /// when the next melee strike may go.
+    pub mounted: bool,
+    pub next_melee: f64,
     /// Holding aim-down-sights, as last reported, and since when.
     pub aiming: bool,
     pub aim_since: f64,
@@ -128,6 +132,8 @@ impl Player {
             prev_stance: Stance::Stand,
             stance_changed: f64::NEG_INFINITY,
             gait: Gait::Run,
+            mounted: false,
+            next_melee: f64::NEG_INFINITY,
             prev_gait: Gait::Run,
             gait_changed: f64::NEG_INFINITY,
             slide_started: f64::NEG_INFINITY,

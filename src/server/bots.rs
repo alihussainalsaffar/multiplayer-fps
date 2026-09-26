@@ -253,7 +253,9 @@ impl World {
             if action.reload {
                 self.start_reload(id, now);
             }
-            if action.throw {
+            if action.melee {
+                self.melee(id, action.yaw, action.pitch, now);
+            } else if action.throw {
                 self.throw(id, action.yaw, action.pitch, now);
             } else if action.fire {
                 self.fire(id, action.yaw, action.pitch, None, now);

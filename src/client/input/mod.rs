@@ -18,6 +18,7 @@ pub mod assist;
 pub mod bindings;
 pub mod config;
 pub mod gamepad;
+pub mod side_buttons;
 pub mod keyboard;
 pub mod stance;
 pub mod stick;
@@ -93,6 +94,10 @@ pub struct Intent {
     /// Sprint held (crouching mid-sprint slides), and walk held (quiet).
     pub sprint: bool,
     pub walk: bool,
+    /// Mount and melee pressed this frame. One button may do both (R3):
+    /// then aiming at a mountable edge mounts, anything else strikes.
+    pub mount: bool,
+    pub melee: bool,
     /// A quick-chat preset chosen this frame (send it like `chat`).
     pub quick_chat: Option<String>,
     /// The look this frame came from a stick: aim assist and button prompts
@@ -229,6 +234,7 @@ impl Input {
 
     /// Read this frame. `chat_input` is the open chat line, edited in place.
     pub fn read(&mut self, settings: &Settings, chat_input: &mut Option<String>, dt: f32) -> Intent {
+        side_buttons::poll();
         if self.bindings != settings.bindings {
             self.bindings.clone_from(&settings.bindings);
         }
@@ -342,6 +348,8 @@ impl Input {
         intent.throw_grenade = ctx.pressed(Action::ThrowGrenade);
         intent.hold_breath = ctx.down(Action::HoldBreath);
         intent.sprint = ctx.down(Action::Sprint);
+        intent.mount = ctx.pressed(Action::Mount);
+        intent.melee = ctx.pressed(Action::Melee);
         intent.walk = ctx.down(Action::Walk);
         intent.aim = if settings.aim_toggle {
             if ctx.pressed(Action::AimDownSights) {
@@ -640,6 +648,7 @@ mod tests {
                 yaw: 0.0,
                 pitch: 0.0,
                 aimed: false,
+                mounted: false,
             },
             mine: true,
         };

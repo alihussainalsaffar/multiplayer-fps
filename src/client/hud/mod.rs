@@ -124,6 +124,8 @@ pub struct Hud {
     pub show_net_graph: bool,
     /// What the grenade counter's key cap says.
     pub throw_key: String,
+    /// What the "mount" prompt's key cap says (shown when a mount is possible).
+    pub mount_key: String,
 }
 
 impl Hud {
@@ -159,6 +161,7 @@ impl Hud {
             net: RefCell::new(NetGraph::default()),
             show_net_graph: false,
             throw_key: "G".to_string(),
+            mount_key: "Mouse 4".to_string(),
         }
     }
 
@@ -203,6 +206,7 @@ impl Hud {
                 weapon,
                 headshot,
                 grenade,
+                ..
             } => {
                 let team_of = |id: u32| state.player(id).map(|p| p.team).unwrap_or(Team::None);
                 let kind = FeedEntry::classify(*killer, *victim);

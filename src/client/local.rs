@@ -6,12 +6,16 @@
 //! shot was allowed, what it hit, how much ammo is left - and its snapshots
 //! quietly correct the prediction.
 
-use macroquad::math::vec3;
+use macroquad::math::{vec2, vec3};
 
 use super::input::{cycle_weapon, Intent};
 use super::net::Net;
 use super::state::{ClientState, FxEvent};
+use crate::game::mount::{
+    clamp_to_arc, lunge_to, melee_damage, mount_side, MELEE_COOLDOWN, MELEE_TIME, MOUNT_RECOIL, MOUNT_SWAY,
+};
 use crate::game::movement::{slide, walk};
+use crate::game::trace::clear_line;
 use crate::game::projectile::THROW_INTERVAL;
 use crate::game::rng::Rng;
 use crate::game::{
@@ -75,6 +79,10 @@ pub struct LocalControl {
     was_crouching: bool,
     /// When the last sprint ended: the gun takes a moment to come up.
     sprint_ended: f32,
+    /// Where the mount began (the aim may swing only so far from it).
+    mount_yaw: f32,
+    /// When the last melee strike went out.
+    melee_at: f32,
 }
 
 impl Default for LocalControl {
@@ -105,6 +113,8 @@ impl LocalControl {
             slide_cooldown: 0.0,
             was_crouching: false,
             sprint_ended: f32::NEG_INFINITY,
+            mount_yaw: 0.0,
+            melee_at: f32::NEG_INFINITY,
         }
     }
 
@@ -122,6 +132,9 @@ impl LocalControl {
         self.predicted_grenades = None;
         self.sway_offset = (0.0, 0.0);
         self.slide_left = 0.0;
+        state.me.mounted = None;
+        state.me.mount = 0.0;
+        state.me.melee = 0.0;
         state.me.gait = Gait::Run;
         state.me.sprint = 0.0;
         state.me.slide = 0.0;
@@ -169,7 +182,9 @@ impl LocalControl {
         self.gait(state, intent, dt, now);
         self.aim(state, intent, dt, now);
         self.sway(state, intent, dt);
+        let mount_used_press = self.mount(state, intent, dt);
         self.walk(state, intent, dt, fx);
+        self.melee(state, intent, net, fx, (dt, now), mount_used_press);
         self.throw(state, intent, net, now);
         self.weapon_actions(state, intent, net, fx, now);
         self.refresh_progress(state, now);
@@ -373,7 +388,9 @@ impl LocalControl {
         } else {
             1.0
         };
-        let target = focus * posture * moving * steadiness;
+        // Braced on an edge, a scope barely moves.
+        let braced = if me.mounted.is_some() { MOUNT_SWAY } else { 1.0 };
+        let target = focus * posture * moving * steadiness * braced;
         me.sway += (target - me.sway) * (dt * 6.0).min(1.0);
 
         // A figure-eight, slower while holding breath.
@@ -400,7 +417,101 @@ impl LocalControl {
         state.me.since_throw = 0.0;
     }
 
+    /// Mounting on a wall edge, Call of Duty style: aimed, beside an edge
+    /// with a view past it, the mount key braces the gun. Braced, the player
+    /// stays put, the aim may swing only within an arc around where the
+    /// mount began, a scope hardly sways and the gun hardly kicks; the
+    /// server grants mounted shots a tighter spread after checking the edge
+    /// itself. Moving, jumping, sprinting, going prone or letting the sights
+    /// down unmounts; so does the key again. One button may be both mount and
+    /// melee (R3 on a pad): aimed at a mountable edge it mounts, otherwise it
+    /// strikes.
+    /// Returns whether the mount key was used this frame (mounted or
+    /// unmounted), so a shared melee button does not also strike.
+    fn mount(&mut self, state: &mut ClientState, intent: &Intent, dt: f32) -> bool {
+        let me = &mut state.me;
+        let spot = mount_side(&state.map.maze, (me.x, me.y), me.yaw);
+        let steady = me.aim > 0.5
+            && me.alive
+            && me.stance != Stance::Prone
+            && matches!(me.gait, Gait::Run | Gait::Walk)
+            && !me.airborne();
+        me.can_mount = steady && spot.is_some() && me.mounted.is_none();
+
+        let moving = intent.forward.abs() > 0.25 || intent.strafe.abs() > 0.25;
+        let mut used = false;
+        if me.mounted.is_some() && (!steady || moving || intent.jump || intent.sprint) {
+            me.mounted = None;
+        } else if intent.mount {
+            if me.mounted.is_some() {
+                me.mounted = None;
+                used = true;
+            } else if steady && spot.is_some() {
+                me.mounted = spot;
+                self.mount_yaw = me.yaw;
+                used = true;
+            }
+        }
+        if me.mounted.is_some() {
+            (me.yaw, me.pitch) = clamp_to_arc(self.mount_yaw, me.yaw, me.pitch);
+        }
+        let target = if me.mounted.is_some() { 1.0 } else { 0.0 };
+        me.mount += (target - me.mount) * (dt * 10.0).min(1.0);
+        used
+    }
+
+    /// A melee strike: sent to the server (which decides the hit), shown at
+    /// once, with a short lunge toward an enemy in reach so a strike that
+    /// connects looks like it.
+    fn melee(
+        &mut self,
+        state: &mut ClientState,
+        intent: &Intent,
+        net: &Net,
+        fx: &mut Vec<FxEvent>,
+        (dt, now): (f32, f32),
+        mount_used_press: bool,
+    ) {
+        state.me.melee = (state.me.melee - dt / MELEE_TIME).max(0.0);
+        // A shared button (R3) that just mounted or unmounted does not strike.
+        let wants = intent.melee && !(intent.mount && mount_used_press);
+        if !wants || !state.me.alive || now - self.melee_at < MELEE_COOLDOWN {
+            return;
+        }
+        self.melee_at = now;
+        state.me.mounted = None;
+        state.me.melee = 1.0;
+        net.send(&ClientMessage::Melee {
+            yaw: state.me.yaw,
+            pitch: state.me.pitch,
+        });
+        fx.push(FxEvent::Melee { player: state.my_id });
+
+        let me = vec2(state.me.x, state.me.y);
+        let my_team = state.my_snap.as_ref().map(|s| s.team);
+        let teams = state.mode.has_teams();
+        let target = state
+            .remotes
+            .iter()
+            .filter(|r| r.snap.alive() && !(teams && Some(r.snap.team) == my_team))
+            .map(|r| vec2(r.x, r.y))
+            .filter(|at| {
+                melee_damage(me, state.me.yaw, *at, 0.0).is_some() && clear_line(&state.map.maze, me, *at)
+            })
+            .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
+        if let Some(at) = target {
+            let to = lunge_to(me, at);
+            let (x, y) = slide(&state.map.maze, me.x, me.y, to.x - me.x, to.y - me.y);
+            (state.me.x, state.me.y) = (x, y);
+        }
+    }
+
     fn walk(&mut self, state: &mut ClientState, intent: &Intent, dt: f32, fx: &mut Vec<FxEvent>) {
+        // Braced on a mount the feet stay put.
+        if state.me.mounted.is_some() {
+            state.me.speed += (0.0 - state.me.speed) * (dt * 10.0).min(1.0);
+            return;
+        }
         let before = (state.me.x, state.me.y);
         let (x, y) = if state.me.gait == Gait::Slide {
             // A slide goes where it started going, easing from SLIDE_SPEED
@@ -514,7 +625,9 @@ impl LocalControl {
         };
         let raised = self.raise_started.is_none_or(|at| now - at >= RAISE_TIME);
         // Out of a sprint the gun has to come up first.
-        let ready = state.me.gait != Gait::Sprint && now - self.sprint_ended >= SPRINT_TO_FIRE;
+        let ready = state.me.gait != Gait::Sprint
+            && now - self.sprint_ended >= SPRINT_TO_FIRE
+            && now - self.melee_at >= MELEE_TIME;
         if !trigger || !raised || !ready || reloading || state.me.since_fire < spec.interval {
             return;
         }
@@ -536,7 +649,8 @@ impl LocalControl {
         });
         self.predicted_mag = Some(mag - 1);
         state.me.since_fire = 0.0;
-        state.me.recoil = 1.0;
+        // A mounted gun kicks far less.
+        state.me.recoil = if state.me.mounted.is_some() { MOUNT_RECOIL } else { 1.0 };
         let eye = state.me.eye();
         fx.push(FxEvent::Shot {
             shot: Shot {
@@ -545,6 +659,7 @@ impl LocalControl {
                 seed: self.rng.next_u64(),
                 origin: (eye.x, eye.y, eye.z),
                 aimed: state.me.aimed(),
+                mounted: state.me.aimed() && state.me.mounted.is_some(),
                 yaw: state.me.yaw,
                 pitch: state.me.pitch,
             },
@@ -1095,5 +1210,90 @@ mod tests {
             local.update(&mut state, &walk, 0.016, &net, &mut fx);
         }
         assert!(!fx.iter().any(|e| matches!(e, FxEvent::Footstep { .. })), "walking made a sound");
+    }
+
+    /// Aimed in a doorway, against the edge of the wall column, looking down
+    /// the corridor: a place a mount is possible.
+    fn doorway() -> (LocalControl, ClientState, Net) {
+        let (mut local, mut state, net) = setup(Weapon::Smg, 30);
+        let maze = crate::maze::Maze::decode("##########|#....#...#|#........#|#....#...#|##########").unwrap();
+        state.map = Map::from_maze("doorway", maze, crate::game::Theme::Classic);
+        (state.me.x, state.me.y, state.me.yaw) = (5.5, 2.4, 0.0);
+        state.me.weapon = Weapon::Smg;
+        run(&mut local, &mut state, &net, &Intent { aim: true, ..Default::default() }, 30);
+        (local, state, net)
+    }
+
+    #[test]
+    fn mounting_braces_the_aim_holds_the_feet_and_moving_unmounts() {
+        let (mut local, mut state, net) = doorway();
+        assert!(state.me.can_mount);
+        let mount = Intent { aim: true, mount: true, ..Default::default() };
+        run(&mut local, &mut state, &net, &mount, 1);
+        assert!(state.me.mounted.is_some());
+        // The feet stay put and the aim stays inside the arc.
+        let (x, y) = (state.me.x, state.me.y);
+        let turn = Intent { aim: true, turn: 0.5, ..Default::default() };
+        run(&mut local, &mut state, &net, &turn, 20);
+        assert_eq!((state.me.x, state.me.y), (x, y));
+        let off = (state.me.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        assert!(off <= crate::game::mount::MOUNT_YAW_ARC + 1e-4, "{off}");
+        // Moving off it unmounts, and so does lowering the sights.
+        run(&mut local, &mut state, &net, &Intent { aim: true, forward: 1.0, ..Default::default() }, 1);
+        assert!(state.me.mounted.is_none());
+        // Back in the doorway, looking down the corridor again.
+        (state.me.x, state.me.y, state.me.yaw) = (5.5, 2.4, 0.0);
+        run(&mut local, &mut state, &net, &mount, 1);
+        assert!(state.me.mounted.is_some());
+        run(&mut local, &mut state, &net, &Intent::default(), 30);
+        assert!(state.me.mounted.is_none());
+        // Nothing to brace on in the open.
+        (state.me.x, state.me.y) = (2.5, 2.0);
+        run(&mut local, &mut state, &net, &Intent { aim: true, ..Default::default() }, 30);
+        run(&mut local, &mut state, &net, &mount, 1);
+        assert!(state.me.mounted.is_none());
+    }
+
+    #[test]
+    fn one_button_for_both_mounts_where_it_can_and_strikes_elsewhere() {
+        // R3 on a pad is mount and melee at once.
+        let (mut local, mut state, net) = doorway();
+        let r3 = Intent { aim: true, mount: true, melee: true, ..Default::default() };
+        let mut fx = Vec::new();
+        local.update(&mut state, &r3, 0.016, &net, &mut fx);
+        assert!(state.me.mounted.is_some());
+        assert!(!fx.iter().any(|e| matches!(e, FxEvent::Melee { .. })), "struck as well as mounted");
+
+        // At the hip there is no mount to make: it strikes.
+        let (mut local, mut state, net) = setup(Weapon::Smg, 30);
+        let r3 = Intent { mount: true, melee: true, ..Default::default() };
+        let mut fx = Vec::new();
+        local.update(&mut state, &r3, 0.016, &net, &mut fx);
+        assert!(fx.iter().any(|e| matches!(e, FxEvent::Melee { .. })));
+        assert!(state.me.melee > 0.9);
+    }
+
+    #[test]
+    fn a_strike_has_a_cooldown_and_lunges_at_someone_in_reach() {
+        let (mut local, mut state, net) = hall();
+        let mut enemy = snap(Weapon::Smg, 30, 60);
+        enemy.id = 2;
+        state.remotes.push(crate::client::state::RemotePlayer {
+            snap: enemy,
+            x: 3.7,
+            y: 2.5,
+            yaw: 0.0,
+            pitch: 0.0,
+            anim: Default::default(),
+        });
+        let melee = Intent { melee: true, ..Default::default() };
+        let mut fx = Vec::new();
+        state.time += 1.0;
+        local.update(&mut state, &melee, 0.016, &net, &mut fx);
+        assert!(state.me.x > 2.5 + 0.2, "no lunge: {}", state.me.x);
+        assert!(state.me.x < 3.7 - 0.44, "lunged into the target");
+        // Again at once: nothing.
+        local.update(&mut state, &melee, 0.016, &net, &mut fx);
+        assert_eq!(fx.iter().filter(|e| matches!(e, FxEvent::Melee { .. })).count(), 1);
     }
 }

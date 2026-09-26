@@ -338,6 +338,7 @@ mod tests {
                 yaw: i as f32 * 0.37,
                 pitch: -0.1,
                 aimed: false,
+                mounted: false,
             };
             fx.handle(&FxEvent::Shot { shot, mine: false }, &state);
             if i % 10 == 0 {
@@ -517,6 +518,7 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             aimed: false,
+            mounted: false,
         };
         fx.handle(
             &FxEvent::Shot {

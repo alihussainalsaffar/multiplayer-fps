@@ -119,6 +119,7 @@ impl World {
         player.prev_stance = Stance::Stand;
         player.lift = 0.0;
         player.aiming = false;
+        player.mounted = false;
         player.gait = Gait::Run;
         player.prev_gait = Gait::Run;
         player.grenades = GRENADES_START;

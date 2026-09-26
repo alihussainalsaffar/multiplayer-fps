@@ -162,6 +162,9 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
         net.tick(&state.me);
 
         for event in &fx {
+            if let FxEvent::Melee { player } = event {
+                interp.melee(*player);
+            }
             input.on_fx(event, &state);
             // A toggled crouch does not follow the player into the next life.
             if matches!(event, FxEvent::Spawn { player, .. } if *player == state.my_id) {
@@ -190,6 +193,7 @@ pub async fn run(connection: Connection, settings: &mut Settings, options: Sessi
         }
         hud.show_net_graph = settings.show_net_graph;
         hud.throw_key = input.label(Action::ThrowGrenade);
+        hud.mount_key = input.label(Action::Mount);
         effects.update(dt, &state);
         hud.update(dt);
         audio.update(dt, &state, settings);
@@ -279,13 +283,18 @@ fn apply_snapshot(
                 weapon,
                 headshot,
                 grenade,
+                melee,
             } => fx.push(FxEvent::Kill {
                 killer,
                 victim,
                 weapon,
                 headshot,
                 grenade,
+                melee,
             }),
+            // Our own strike was shown the moment we swung.
+            Event::Swing { player } if player != state.my_id => fx.push(FxEvent::Melee { player }),
+            Event::Swing { .. } => {}
             Event::Hit {
                 shooter,
                 victim,

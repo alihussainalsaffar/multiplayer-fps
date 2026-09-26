@@ -124,6 +124,8 @@ can't connect, allow UDP port `34254` through the firewall.
 | Move / look | WASD + mouse (arrow keys turn) | left / right stick |
 | Fire | left mouse button | RT |
 | Aim down sights (hold; toggle in Settings) | right mouse button | LT |
+| Mount on a wall edge while aiming (Call of Duty style) | Mouse 4 or X | R3 while aiming at an edge |
+| Melee (a strike from behind kills) | V or Mouse 5 | R3 |
 | Hold breath (steadies the railgun scope) | Left Shift | L3 (click left stick) |
 | Jump | Space | A |
 | Sprint (crouch while sprinting to slide) | Left Shift | L3 |
@@ -139,6 +141,9 @@ can't connect, allow UDP port `34254` through the firewall.
 | FPS, then network graph | F3 | |
 | Windowed / fullscreen | F11 | |
 | Pause menu | Esc | Start |
+
+The side mouse buttons (Mouse 4 and Mouse 5) are read on Windows; on other
+systems use the key bound beside them (X for mount, V for melee).
 
 You can change all of these under **Settings → Controls** (pause menu or main
 menu). Each action can have two keys and a pad button. Crouch and aim can each
@@ -188,7 +193,7 @@ real server and connects **12 clients at once** over UDP.
 | Symptom | Fix |
 |---|---|
 | `cannot join ...: no answer from the server` | The server isn't running, the address or port is wrong, or a firewall is blocking UDP `34254`. |
-| `the server speaks protocol 4, this client 5` | Client and server come from different branches. Build both from this one. |
+| `the server speaks protocol 5, this client 6` | Client and server come from different branches. Build both from this one. |
 | `cannot bind UDP port` | A server is already on that port. Stop it or use `--port`. |
 | `the server is full` | 16 seats are taken, bots included. |
 | Low frame rate | You're running the debug build; add `--release`. Check the FPS cap under Settings → General. |

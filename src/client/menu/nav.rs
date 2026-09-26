@@ -78,6 +78,8 @@ thread_local! {
 
 /// This frame's menu input. Call once per frame per visible screen.
 pub fn read() -> Nav {
+    // Mouse 4 and 5 for the rebinding screen.
+    crate::client::input::side_buttons::poll();
     READER.with(|r| r.borrow_mut().get_or_insert_with(Reader::default).read())
 }
 
