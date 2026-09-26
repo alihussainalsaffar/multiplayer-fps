@@ -1,3 +1,8 @@
+// `as_chunks` (what this lint suggests) needs Rust 1.88; `chunks_exact`
+// builds on older compilers too, and a project an examiner builds must not
+// depend on having the newest one.
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 pub mod assets;
 pub mod bot;
 pub mod hosts;

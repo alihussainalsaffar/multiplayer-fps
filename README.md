@@ -6,6 +6,11 @@ floating eyeballs. Written in Rust with a client-server architecture over
 **UDP** and a real-time **3D renderer** built on
 [macroquad](https://github.com/not-fl3/macroquad).
 
+> **This is the `basic-version` branch**: the first version of the project,
+> the subject's requirements and all four bonuses, kept for comparison. The
+> version presented is the default branch, **`polished`**
+> (`git checkout polished`).
+
 ## Run
 
 ```console
