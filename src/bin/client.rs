@@ -1,7 +1,10 @@
-//! Game client. By default it opens on the main menu: play against bots,
-//! join or host a multiplayer game, or change the settings. `--console`
-//! instead asks for the server address and a username on the console, the
-//! way the subject describes. The game itself lives in `mfps::client`.
+//! Game client. By default it asks for the server address and a username
+//! on the console, exactly as the subject shows (`cargo run`, then
+//! "Enter IP Address:", "Enter Name:", "Starting..."), and opens the game.
+//! `--menu` opens the graphical main menu instead: play against bots, join
+//! or host a multiplayer game, or change the settings (`Play Maze Wars.bat`
+//! starts it that way). Leaving a match from the pause menu goes to the main
+//! menu either way. The game itself lives in `mfps::client`.
 
 use std::io::{self, Write as _};
 
@@ -22,8 +25,8 @@ use mfps::launcher;
 use mfps::protocol::DEFAULT_PORT;
 
 struct Args {
-    /// Log in on the console instead of the menus.
-    console: bool,
+    /// Open the graphical main menu instead of the console login.
+    menu: bool,
     skin: Option<u8>,
     classic: bool,
     autoplay: bool,
@@ -43,7 +46,7 @@ fn main() {
     let mut history = History::load();
 
     // Autoplay is driven from scripts, which answer the console prompts.
-    if !args.console && !args.autoplay {
+    if args.menu && !args.autoplay {
         // The menus draw inside the game window, so it opens straight away.
         let conf = window_conf("maze wars", &settings);
         let options = SessionOptions {
@@ -93,7 +96,7 @@ async fn play(connection: Connection, mut settings: Settings, history: History, 
 
 fn parse_args() -> Args {
     let mut args = Args {
-        console: false,
+        menu: false,
         skin: None,
         classic: false,
         autoplay: false,
@@ -102,9 +105,9 @@ fn parse_args() -> Args {
     let mut words = std::env::args().skip(1);
     while let Some(word) = words.next() {
         match word.as_str() {
-            // The menus are the default now; --gui is still accepted.
-            "--gui" | "-g" => args.console = false,
-            "--console" | "-c" => args.console = true,
+            "--menu" | "--gui" | "-g" => args.menu = true,
+            // The console login is the default; the flag is still accepted.
+            "--console" | "-c" => args.menu = false,
             "--classic" => args.classic = true,
             "--autoplay" => args.autoplay = true,
             "--sim-lag" => args.link.lag_ms = number(words.next(), "--sim-lag", "milliseconds", 0.0, 2000.0) as u32,
@@ -123,10 +126,10 @@ fn parse_args() -> Args {
                 }
             }
             "--help" | "-h" => {
-                println!("usage: client [--console] [--skin 0..={CHARACTER_SKINS}] [--classic] [--autoplay]");
+                println!("usage: client [--menu] [--skin 0..={CHARACTER_SKINS}] [--classic] [--autoplay]");
                 println!();
-                println!("  (default)      the main menu: play vs bots, multiplayer, settings");
-                println!("  --console, -c  ask for the server address and name on the console instead");
+                println!("  (default)      ask for the server address and name on the console, then play");
+                println!("  --menu, -g     the graphical main menu: play vs bots, multiplayer, settings");
                 println!("  --skin, -s     0 is the classic floating eyeball, 1..{CHARACTER_SKINS} a character");
                 println!("  --classic      draw the world as 1974-style glowing vector lines (F1 in game)");
                 println!("  --autoplay     the client plays itself (a demo; also used for testing)");

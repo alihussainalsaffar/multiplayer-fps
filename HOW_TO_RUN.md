@@ -29,11 +29,15 @@ is the one with the smooth frame rate.
 ## 3. The main menu (quickest)
 
 On Windows, double-click **`Play Maze Wars.bat`** in the project folder. It
-builds the game the first time and then opens it. Or from a terminal:
+builds the game the first time and then opens the main menu. Or from a
+terminal:
 
 ```bash
-cargo run --release --bin client
+cargo run --release -- --menu
 ```
+
+(Plain `cargo run` asks for the server's address and your name on the console,
+the way the subject describes it: see section 4.)
 
 The game opens on the main menu:
 
@@ -90,10 +94,10 @@ cargo run --release --bin server -- --help                           # every opt
 
 ### Terminal 2: a player
 
-Console login, the way the subject describes it:
+Console login, the way the subject describes it (the default):
 
 ```bash
-cargo run --release --bin client -- --console
+cargo run --release
 ```
 
 ```
@@ -106,7 +110,7 @@ Save this server as (alias, blank to skip):
   address (e.g. `192.168.1.20`). The port `:34254` is added for you.
 - **Alias**: optional. Next time you can type the alias instead of the address.
 
-Or run the client without options and choose **Multiplayer → Join a game**.
+Or run `cargo run --release -- --menu` and choose **Multiplayer → Join a game**.
 Servers running on your network appear in the list automatically; click one
 and connect.
 
@@ -185,7 +189,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-There are 474 tests, and clippy reports nothing. `tests/network.rs` starts the
+There are 528 tests, and clippy reports nothing. `tests/network.rs` starts the
 real server and connects **12 clients at once** over UDP.
 
 ## 9. If something goes wrong
@@ -203,7 +207,10 @@ real server and connects **12 clients at once** over UDP.
 
 ## 10. Branches
 
-- **`main`**: the audit submission. The subject's requirements and bonuses with
-  the classic floating eyeballs.
-- **`models-and-bullets`**: 3D models and visible bullets added on top of `main`.
-- **`polished`**: this branch. Everything in [README.md](README.md).
+- **`polished`** (the default branch): this version. The subject's requirements
+  and all four bonuses, and everything in [README.md](README.md). Its audit
+  checklist maps each audit question to how to check it.
+- **`main`**: the first, basic version: the requirements and bonuses with the
+  classic floating eyeballs, kept for comparison.
+- **`models-and-bullets`**: an intermediate step (3D models and visible bullets
+  on top of `main`).

@@ -14,6 +14,9 @@
 //! simulated pad (so no real one is needed), saves a PNG per step into DIR
 //! and exits, using a scratch settings file.
 
+// See src/lib.rs: `as_chunks` would need Rust 1.88.
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 use std::collections::VecDeque;
 
 use macroquad::prelude::*;

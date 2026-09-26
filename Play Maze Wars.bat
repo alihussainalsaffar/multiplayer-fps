@@ -1,5 +1,5 @@
 @echo off
-rem Double-click to play Maze Wars: opens the game on its main menu.
+rem Double-click to play Maze Wars: opens the game on its main menu (--menu).
 rem Builds the game first if it has not been built yet (needs Rust: https://rustup.rs).
 
 rem Run from the folder this file is in, so the game finds its assets.
@@ -27,4 +27,4 @@ if errorlevel 1 (
 )
 
 :play
-start "" "target\release\client.exe"
+start "" "target\release\client.exe" --menu

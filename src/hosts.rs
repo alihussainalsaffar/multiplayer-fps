@@ -47,7 +47,7 @@ impl History {
             }
         }
         // The file should already be in order, but do not trust it.
-        entries.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+        entries.sort_by_key(|h| std::cmp::Reverse(h.last_used));
         entries.truncate(MAX_ENTRIES);
         History {
             entries,

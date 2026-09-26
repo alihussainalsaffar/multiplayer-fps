@@ -18,6 +18,9 @@
 //! file name and `--only medal,netgraph` keeps the shots whose name contains
 //! any of the words.
 
+// See src/lib.rs: `as_chunks` would need Rust 1.88.
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 use std::time::Instant;
 
 use macroquad::prelude::*;

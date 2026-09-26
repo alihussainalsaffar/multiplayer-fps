@@ -293,16 +293,14 @@ impl Stats {
                 melee,
                 ..
             } => self.kill(*killer, *victim, (*weapon, *headshot, *melee), me, state.time),
-            FxEvent::PhaseChanged { phase } => {
-                if *phase == MatchPhase::Live {
-                    // A fresh match: new counters, and first blood is up again.
-                    self.this_match = Tally::default();
-                    self.streak = 0;
-                    self.recent_kills.clear();
-                    self.blood_drawn = false;
-                    self.others_streaks.clear();
-                    self.saved = false;
-                }
+            FxEvent::PhaseChanged { phase } if *phase == MatchPhase::Live => {
+                // A fresh match: new counters, and first blood is up again.
+                self.this_match = Tally::default();
+                self.streak = 0;
+                self.recent_kills.clear();
+                self.blood_drawn = false;
+                self.others_streaks.clear();
+                self.saved = false;
             }
             _ => {}
         }
