@@ -210,7 +210,7 @@ real server and connects **12 clients at once** over UDP.
 - **`polished`** (the default branch): this version. The subject's requirements
   and all four bonuses, and everything in [README.md](README.md). Its audit
   checklist maps each audit question to how to check it.
-- **`main`**: the first, basic version: the requirements and bonuses with the
+- **`basic-version`**: the first, basic version: the requirements and bonuses with the
   classic floating eyeballs, kept for comparison.
 - **`models-and-bullets`**: an intermediate step (3D models and visible bullets
-  on top of `main`).
+  on top of the basic version).

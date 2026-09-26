@@ -6,7 +6,7 @@ arenas, over a client-server **UDP** protocol, in Rust with
 [macroquad](https://github.com/not-fl3/macroquad).
 
 > `polished` is the default branch and the version presented: the subject's
-> requirements and all four bonuses, and a great deal more. `main` keeps the
+> requirements and all four bonuses, and a great deal more. `basic-version` keeps the
 > first, basic version (the classic floating eyeballs) for comparison. See
 > [HOW_TO_RUN.md](HOW_TO_RUN.md) for a step-by-step start, and the
 > [audit checklist](#audit-checklist) below.
