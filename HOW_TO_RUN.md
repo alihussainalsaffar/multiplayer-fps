@@ -238,10 +238,6 @@ Both produce no output beyond the compile lines — zero warnings.
 - **`basic-version`** — this branch: the first version, the project as the
   subject specifies it, with all four bonuses (algorithmic generation, AI
   opponents, maze editor, host history with aliases), kept for comparison.
-- **`models-and-bullets`** — an intermediate step: downloaded CC0 3D models
-  for the opponents and the weapon, a hand-written Wavefront OBJ loader, and
-  visible tracer rounds that every player can see. Run it the same way; it
-  needs no extra setup.
 
 See [README.md](README.md) for how the game is built internally — the protocol,
 the maze generation, the renderer and the tests.
