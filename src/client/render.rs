@@ -27,6 +27,7 @@ use macroquad::prelude::*;
 use crate::client::effects::{Effects, FLASH_TIME};
 use crate::client::settings::Settings;
 use crate::client::state::ClientState;
+use crate::game::mount::MountSide;
 use crate::game::weapons::aim_dir;
 use crate::game::{Map, Theme};
 use crate::mesh3d::Model;
@@ -38,7 +39,7 @@ use library::{Library, Sprite};
 use shader::{Atmosphere, Materials, PointLight, MAX_LIGHTS};
 use viewmodel::{
     aim_blend, angle_delta, camera_frame, gait_blends, held_pose, hidden, layout, lens, wobble, Sway,
-    SWAY_LIMIT,
+    SWAY_LIMIT, melee_arc,
 };
 
 pub use optics::{reticle, Reticle};
@@ -63,6 +64,11 @@ fn append_lit(mesh: &mut Mesh, model: &Model, pose: Mat4, lit_pose: Mat4, squeez
 /// radians.
 const SPRINT_FOV: f32 = 6.0 * std::f32::consts::PI / 180.0;
 const SLIDE_FOV: f32 = 8.0 * std::f32::consts::PI / 180.0;
+/// How far the head leans into a mount's edge, radians (about 1.7 degrees).
+pub const MOUNT_LEAN: f32 = 0.03;
+/// How far a melee strike carries the camera forward, tiles.
+pub const MELEE_PUSH: f32 = 0.05;
+
 /// How far the camera rolls over on a slide, radians.
 const SLIDE_ROLL: f32 = 3.5 * std::f32::consts::PI / 180.0;
 /// A landing at this falling speed (m/s) or faster dips the view fully ...
@@ -257,6 +263,16 @@ impl Renderer {
             // Leaning back onto one hip on a slide.
             roll -= SLIDE_ROLL * slide;
             eye.y -= landing_dip(self.landing);
+            // Braced on a mount, the head leans a touch into the edge
+            // (positive roll leans right).
+            let lean = match me.mounted {
+                Some(MountSide::Left) => -1.0,
+                Some(MountSide::Right) => 1.0,
+                None => 0.0,
+            };
+            roll += lean * MOUNT_LEAN * me.mount.clamp(0.0, 1.0);
+            // A melee strike carries the head forward with it.
+            eye += aim_dir(yaw, 0.0) * MELEE_PUSH * melee_arc(me.melee);
         } else {
             let since = t - *self.died_at.get_or_insert(t);
             let fall = (since / 0.6).clamp(0.0, 1.0);

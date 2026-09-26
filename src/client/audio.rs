@@ -65,9 +65,13 @@ pub enum Sfx {
     BreathHold,
     BreathRelease,
     BreathGasp,
+    MeleeSwing,
+    MeleeHit,
+    Mount,
+    Unmount,
 }
 
-pub const ALL_SFX: [Sfx; 34] = [
+pub const ALL_SFX: [Sfx; 38] = [
     Sfx::Pistol,
     Sfx::Smg,
     Sfx::Shotgun,
@@ -102,6 +106,10 @@ pub const ALL_SFX: [Sfx; 34] = [
     Sfx::BreathHold,
     Sfx::BreathRelease,
     Sfx::BreathGasp,
+    Sfx::MeleeSwing,
+    Sfx::MeleeHit,
+    Sfx::Mount,
+    Sfx::Unmount,
 ];
 
 /// Which generated sound in `Assets` stands in for a missing file.
@@ -155,6 +163,10 @@ impl Sfx {
             Sfx::BreathHold => "ads/breath_hold",
             Sfx::BreathRelease => "ads/breath_release",
             Sfx::BreathGasp => "ads/breath_gasp",
+            Sfx::MeleeSwing => "melee_swing",
+            Sfx::MeleeHit => "melee_hit",
+            Sfx::Mount => "mount",
+            Sfx::Unmount => "unmount",
         }
     }
 
@@ -167,9 +179,15 @@ impl Sfx {
             }
             Sfx::Death | Sfx::Frag | Sfx::MatchEnd => Generated::Death,
             Sfx::Step1 | Sfx::Step2 | Sfx::Step3 | Sfx::Empty | Sfx::Switch | Sfx::Reload => Generated::Step,
-            Sfx::AimIn | Sfx::AimOut | Sfx::ScopeIn | Sfx::BreathHold | Sfx::BreathRelease | Sfx::BreathGasp => {
-                return None
-            }
+            Sfx::AimIn
+            | Sfx::AimOut
+            | Sfx::ScopeIn
+            | Sfx::BreathHold
+            | Sfx::BreathRelease
+            | Sfx::BreathGasp
+            | Sfx::MeleeSwing
+            | Sfx::Mount
+            | Sfx::Unmount => return None,
             _ => Generated::Hit,
         })
     }
@@ -190,6 +208,9 @@ impl Sfx {
             Sfx::AimIn | Sfx::AimOut => 0.35,
             Sfx::ScopeIn => 0.4,
             Sfx::BreathHold | Sfx::BreathRelease | Sfx::BreathGasp => 0.55,
+            Sfx::MeleeSwing => 0.6,
+            Sfx::MeleeHit => 0.9,
+            Sfx::Mount | Sfx::Unmount => 0.5,
             _ => 0.7,
         }
     }
@@ -416,6 +437,7 @@ pub struct Audio {
     was_scoped: bool,
     was_holding_breath: bool,
     was_winded: bool,
+    was_mounted: bool,
 }
 
 impl Audio {
@@ -442,6 +464,7 @@ impl Audio {
             was_scoped: false,
             was_holding_breath: false,
             was_winded: false,
+            was_mounted: false,
         }
     }
 
@@ -500,8 +523,23 @@ impl Audio {
                 }
             }
             FxEvent::HitConfirmed { headshot, .. } => {
-                let sfx = if *headshot { Sfx::Headshot } else { Sfx::Hitmarker };
-                self.play(sfx, 1.0, settings, true);
+                // Right after our own strike, a hit is the strike landing.
+                if state.me.melee > 0.3 {
+                    self.play(Sfx::MeleeHit, 1.0, settings, true);
+                } else {
+                    let sfx = if *headshot { Sfx::Headshot } else { Sfx::Hitmarker };
+                    self.play(sfx, 1.0, settings, true);
+                }
+            }
+            FxEvent::Melee { player } => {
+                if *player == me {
+                    self.play(Sfx::MeleeSwing, 1.0, settings, true);
+                } else if let Some(at) = state.position_of(*player) {
+                    let v = self.heard(state, at);
+                    if v > 0.01 {
+                        self.play(Sfx::MeleeSwing, v, settings, false);
+                    }
+                }
             }
             FxEvent::Hurt { .. } => {
                 self.play(Sfx::Hurt, 1.0, settings, true);
@@ -650,6 +688,13 @@ impl Audio {
         }
         self.was_holding_breath = me.holding_breath;
         self.was_winded = winded;
+        // Bracing on a wall edge: a clack of metal on the wall, and a softer
+        // one coming off it.
+        let mounted = me.mounted.is_some();
+        if mounted != self.was_mounted {
+            self.play(if mounted { Sfx::Mount } else { Sfx::Unmount }, 1.0, settings, false);
+            self.was_mounted = mounted;
+        }
     }
 }
 

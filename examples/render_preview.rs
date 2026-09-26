@@ -51,6 +51,7 @@ use mfps::client::hud::Hud;
 use mfps::client::render::Renderer;
 use mfps::client::settings::Settings;
 use mfps::client::state::{ClientState, FxEvent, LocalPlayer, RemotePlayer, RocketView};
+use mfps::game::mount::MountSide;
 use mfps::game::projectile::{blast_center, Grenade};
 use mfps::game::trace::{clear_line, wall_distance};
 use mfps::game::weapons::{aim_dir, ALL_WEAPONS};
@@ -88,6 +89,9 @@ struct Args {
     spin: bool,
     bench: Option<f32>,
     shot: Option<String>,
+    /// Braced on a mount (`--mount left|right`), or frozen mid-strike (`--melee F`).
+    mount: Option<MountSide>,
+    melee: Option<f32>,
     at: f32,
 }
 
@@ -120,6 +124,8 @@ fn parse_args() -> Args {
         bench: None,
         shot: None,
         at: 3.0,
+        mount: None,
+        melee: None,
     };
     let list: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -172,6 +178,13 @@ fn parse_args() -> Args {
             "--bench" => args.bench = value(&mut i).parse().ok(),
             "--shot" => args.shot = Some(value(&mut i)),
             "--at" => args.at = value(&mut i).parse().unwrap_or(3.0),
+            "--mount" => {
+                args.mount = match value(&mut i).as_str() {
+                    "left" => Some(MountSide::Left),
+                    _ => Some(MountSide::Right),
+                }
+            }
+            "--melee" => args.melee = value(&mut i).parse::<f32>().ok().map(|m| m.clamp(0.0, 1.0)),
             other => eprintln!("render_preview: ignoring unknown argument {other}"),
         }
         i += 1;
@@ -663,6 +676,13 @@ async fn run(args: Args) {
         };
         if let Some(aim) = args.aim {
             me.aim = aim;
+        }
+        if let Some(side) = args.mount {
+            me.mounted = Some(side);
+            me.mount = 1.0;
+        }
+        if let Some(melee) = args.melee {
+            me.melee = melee;
         }
         if args.wall && t > next_mine {
             // Spray the wall ahead: every weapon in turn, scattered aim.

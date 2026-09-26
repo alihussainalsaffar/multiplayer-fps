@@ -409,6 +409,25 @@ pub fn icon_weapon(weapon: Weapon, cx: f32, cy: f32, h: f32, color: Color) {
     }
 }
 
+/// A combat knife filling an `s` x `s` box centred on (x, y), laid
+/// diagonally, point up and to the right: the melee kill's icon.
+pub fn icon_knife(x: f32, y: f32, s: f32, color: Color) {
+    let p = |dx: f32, dy: f32| vec2(x + dx * s, y + dy * s);
+    // Blade: a long wedge from the guard to the point.
+    let (guard, tip, back) = (p(-0.10, 0.10), p(0.42, -0.36), p(-0.02, -0.02));
+    draw_triangle(guard, tip, back, color);
+    let edge = p(-0.16, 0.02);
+    draw_triangle(guard, edge, tip, color);
+    // Guard: a short bar across.
+    let t = (s * 0.1).max(1.5);
+    let (g0, g1) = (p(-0.22, 0.02), p(-0.02, 0.20));
+    draw_line(g0.x, g0.y, g1.x, g1.y, t, color);
+    // Handle, down and to the left.
+    let (h0, h1) = (p(-0.13, 0.13), p(-0.36, 0.36));
+    draw_line(h0.x, h0.y, h1.x, h1.y, t * 1.4, color);
+    draw_circle(h1.x, h1.y, t * 0.75, color);
+}
+
 /// A frag grenade filling an `s` x `s` box centred on (x, y): an oval
 /// pineapple body, the fuse on top, its lever standing off to the right and
 /// the pin ring to the left.

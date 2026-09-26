@@ -15,6 +15,7 @@ use macroquad::prelude::*;
 
 use super::optics::{self, Mount, Optic};
 use crate::client::state::LocalPlayer;
+use crate::game::mount::MountSide;
 use crate::game::weapons::aim_dir;
 use crate::game::{Stance, Weapon, EYE_HEIGHT};
 
@@ -249,14 +250,19 @@ pub fn held_pose(me: &LocalPlayer, sway: Sway, time: f32) -> Mat4 {
     });
     let raise = me.raise.map(|p| (1.0 - p.clamp(0.0, 1.0)).powi(2));
     let lowered = reload.map_or(0.0, |r| r.0).max(raise.unwrap_or(0.0));
+    // A melee strike: out and back over its short time, the sights dropped
+    // while it plays.
+    let strike = melee_arc(me.melee);
     // Aiming down the sights: 0 at the hip, 1 with the sights up, eased.
     // The sights are dropped for a reload or a raise anyway; while one
     // lowers the gun it heads for the hip, so the two never fight.
-    let a = aim_blend(me) * (1.0 - lowered);
+    let a = aim_blend(me) * (1.0 - lowered) * (1.0 - strike);
     let hip = 1.0 - a;
     let scope = smooth((me.aim - SCOPE_RAISE) / (SCOPE_HIDE - SCOPE_RAISE)) * (1.0 - lowered);
-    // Everything that wobbles the gun calms down with the sights up.
-    let calm = 1.0 + (AIMED_CALM - 1.0) * a;
+    // Everything that wobbles the gun calms down with the sights up, and
+    // almost stops braced on a mount.
+    let mount = me.mount.clamp(0.0, 1.0) * a;
+    let calm = (1.0 + (AIMED_CALM - 1.0) * a) * (1.0 - 0.8 * mount);
     let mut offset = l.rest.lerp(aimed_rest(&l, scope), a);
     let mut pitch = 0.0;
     let mut roll = 0.0;
@@ -349,6 +355,23 @@ pub fn held_pose(me: &LocalPlayer, sway: Sway, time: f32) -> Mat4 {
         roll -= d * 0.4;
     }
 
+    // Braced on a wall edge: canted a few degrees toward the edge it rests
+    // on, and seated a hair lower. The sights stay on the aim point.
+    let side = match me.mounted {
+        Some(MountSide::Left) => -1.0,
+        Some(MountSide::Right) => 1.0,
+        None => 0.0,
+    };
+    roll += side * MOUNT_CANT * mount;
+    offset.y -= 0.0015 * mount;
+
+    // The melee strike: a butt-stroke. The stock swings round and the gun
+    // is driven forward and across, canted over, then comes back.
+    offset += vec3(-0.018, 0.006, -0.03) * strike;
+    yaw += 0.7 * strike;
+    pitch += 0.12 * strike;
+    roll -= 0.55 * strike;
+
     // Lowering moves also draw the gun back a little, so it drops out of
     // frame the way a gun held close would.
 
@@ -392,6 +415,25 @@ pub fn held_pose(me: &LocalPlayer, sway: Sway, time: f32) -> Mat4 {
         Mat4::from_scale(Vec3::splat(FIT / reach)) * pose
     } else {
         pose
+    }
+}
+
+/// The mounted cant toward the bracing edge, radians.
+pub const MOUNT_CANT: f32 = 0.06;
+
+/// How far out a melee strike has the gun, 0..1, from the strike's progress
+/// (`LocalPlayer::melee`: 1 as it starts, falling to 0): a fast drive out
+/// and a slower return.
+pub fn melee_arc(melee: f32) -> f32 {
+    let p = (1.0 - melee.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if melee <= 0.0 {
+        return 0.0;
+    }
+    // Out in the first 35 %, back over the rest.
+    if p < 0.35 {
+        smooth(p / 0.35)
+    } else {
+        smooth(1.0 - (p - 0.35) / 0.65)
     }
 }
 
@@ -527,6 +569,30 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+        }
+        // Braced on a mount (either side), and every moment of a melee
+        // strike, from the hip and aimed.
+        for weapon in ALL_WEAPONS {
+            for side in [MountSide::Left, MountSide::Right] {
+                for recoil in [0.0, 1.0] {
+                    let mut me = LocalPlayer::new(3.5, 3.5);
+                    me.weapon = weapon;
+                    me.aim = 1.0;
+                    me.mount = 1.0;
+                    me.mounted = Some(side);
+                    me.recoil = recoil;
+                    out.push(me);
+                }
+            }
+            for &aim in aims(weapon) {
+                for k in 0..=10 {
+                    let mut me = LocalPlayer::new(3.5, 3.5);
+                    me.weapon = weapon;
+                    me.aim = aim;
+                    me.melee = k as f32 / 10.0;
+                    out.push(me);
                 }
             }
         }
@@ -1034,5 +1100,38 @@ mod tests {
     fn angle_delta_wraps() {
         assert!((angle_delta(0.1, 2.0 * PI - 0.1) - 0.2).abs() < 1e-5);
         assert!((angle_delta(-3.0, 3.0) - (2.0 * PI - 6.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_melee_strike_drives_out_fast_and_returns_and_drops_the_sights() {
+        assert_eq!(melee_arc(0.0), 0.0);
+        assert!(melee_arc(0.65) > 0.95, "fully out a third of the way in");
+        assert!(melee_arc(0.95) < 0.5 && melee_arc(0.95) > 0.0);
+        let mut me = LocalPlayer::new(3.5, 3.5);
+        me.weapon = Weapon::Smg;
+        me.aim = 1.0;
+        let aimed = held_pose(&me, Sway::default(), 0.0).transform_point3(Vec3::ZERO);
+        me.melee = 0.65;
+        let struck = held_pose(&me, Sway::default(), 0.0).transform_point3(Vec3::ZERO);
+        assert!((struck - aimed).length() > 0.01, "the strike moved the gun");
+    }
+
+    #[test]
+    fn a_mounted_gun_cants_toward_its_edge_and_keeps_the_sights_near_centre() {
+        let pose = |side: Option<MountSide>| {
+            let mut me = LocalPlayer::new(3.5, 3.5);
+            me.weapon = Weapon::Smg;
+            me.aim = 1.0;
+            me.mount = if side.is_some() { 1.0 } else { 0.0 };
+            me.mounted = side;
+            held_pose(&me, Sway::default(), 0.0)
+        };
+        let up = |m: Mat4| m.transform_vector3(Vec3::Y).normalize();
+        let (free, left, right) = (up(pose(None)), up(pose(Some(MountSide::Left))), up(pose(Some(MountSide::Right))));
+        assert!(left.x > free.x + 0.03 && right.x < free.x - 0.03, "{left:?} {free:?} {right:?}");
+        let l = layout(Weapon::Smg);
+        let sight = |m: Mat4| m.transform_point3(l.muzzle);
+        let drift = (sight(pose(Some(MountSide::Left))) - sight(pose(None))).length();
+        assert!(drift < 0.01, "the mount moved the sights {drift}");
     }
 }

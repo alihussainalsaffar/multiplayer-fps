@@ -17,11 +17,59 @@ const GRENADE_PANEL_W: f32 = 64.0;
 const STANCE_SLOT_W: f32 = 34.0;
 const SIDE_GAP: f32 = 6.0;
 const FLASH_LIFE: f32 = 0.55;
+/// How far below the crosshair the mount prompt sits, design pixels.
+const MOUNT_PROMPT_DROP: f32 = 58.0;
 
 pub(super) const NET_W: f32 = 228.0;
 pub(super) const NET_H: f32 = 98.0;
 
 impl Hud {
+    /// Under the crosshair: "[Mouse 4] MOUNT" while aimed at an edge a gun
+    /// could brace on, and a small "MOUNTED" tag with a bracket on the
+    /// bracing side once it is. Both fade in and out.
+    pub(super) fn draw_mount(&self, ui: &Ui, state: &ClientState) {
+        let me = &state.me;
+        let (prompt_now, tag_now) = self.mount_fade.get();
+        let ease = |v: f32, on: bool| {
+            let step = 0.12;
+            if on { (v + step).min(1.0) } else { (v - step).max(0.0) }
+        };
+        let prompt = ease(prompt_now, me.can_mount && me.mounted.is_none());
+        let tag = ease(tag_now, me.mounted.is_some());
+        self.mount_fade.set((prompt, tag));
+        let y = ui.cy + ui.px(MOUNT_PROMPT_DROP);
+
+        if prompt > 0.0 {
+            let key = self.mount_key.as_str();
+            let label = "MOUNT";
+            let kw = self.fonts.measure(ui, key, Size::Tiny, Face::Hud) + ui.px(10.0);
+            let lw = self.fonts.measure(ui, label, Size::Tiny, Face::Hud);
+            let gap = ui.px(7.0);
+            let kh = ui.px(16.0);
+            let x = ui.cx - (kw + gap + lw) * 0.5;
+            draw_rectangle(x, y - kh * 0.5, kw, kh, alpha(Color::new(0.0, 0.0, 0.0, 1.0), 0.45 * prompt));
+            draw_rectangle_lines(x, y - kh * 0.5, kw, kh, ui.px(1.2), alpha(INK, 0.8 * prompt));
+            self.fonts.text_at(ui, key, x + kw * 0.5, y + ui.px(4.0), Size::Tiny, Face::Hud, alpha(INK, prompt), Align::Center);
+            self.fonts.text(ui, label, x + kw + gap, y + ui.px(4.0), Size::Tiny, Face::Hud, alpha(ACCENT, prompt));
+        }
+        if tag > 0.0 {
+            let label = "MOUNTED";
+            self.fonts.text_at(ui, label, ui.cx, y + ui.px(4.0), Size::Tiny, Face::Hud, alpha(GOOD, 0.9 * tag), Align::Center);
+            // A bracket on the side the gun rests on, like a wall edge.
+            let side = match me.mounted {
+                Some(crate::game::mount::MountSide::Left) => -1.0,
+                _ => 1.0,
+            };
+            let bx = ui.cx + side * ui.px(34.0);
+            let (top, bottom) = (ui.cy - ui.px(18.0), ui.cy + ui.px(18.0));
+            let t = ui.px(2.0);
+            let c = alpha(GOOD, 0.75 * tag);
+            draw_line(bx, top, bx, bottom, t, c);
+            draw_line(bx, top, bx - side * ui.px(6.0), top, t, c);
+            draw_line(bx, bottom, bx - side * ui.px(6.0), bottom, t, c);
+        }
+    }
+
     pub(super) fn draw_grenades(&self, ui: &Ui, state: &ClientState) {
         let count = state.me.grenades;
         // Remember the count to flash on a change; the first frame only notes it.

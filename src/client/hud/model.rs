@@ -106,6 +106,8 @@ pub struct FeedEntry {
     pub headshot: bool,
     /// A frag grenade did it: the feed shows a grenade, not the weapon.
     pub grenade: bool,
+    /// A melee strike did it: the feed shows a knife.
+    pub melee: bool,
     /// This player did the killing.
     pub by_me: bool,
     /// This player was killed.
@@ -853,6 +855,7 @@ mod tests {
                 weapon: Weapon::Smg,
                 headshot: false,
                 grenade: false,
+                melee: false,
                 by_me: false,
                 on_me: false,
                 widths: Cell::new((0, 0.0, 0.0)),

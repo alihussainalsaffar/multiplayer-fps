@@ -302,3 +302,24 @@ with ffmpeg (`-ac 1 -ar 44100`).
    scope click and breath sounds sit at -3 to -4 dBFS.
 7. Write 16-bit PCM WAV, mono, 44100 Hz. Each file has only the `fmt ` and
    `data` chunks.
+
+---
+
+## 7. Melee and mount sounds: `assets/sounds/{melee_hit,mount,unmount,melee_swing}.wav`
+
+Three are from Kenney's **Impact Sounds** pack (CC0). The licence is confirmed in
+the zip's `License.txt`: "License: (Creative Commons Zero, CC0)". Download:
+https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip
+(page: https://kenney.nl/assets/impact-sounds).
+
+| File | Source file in the pack | Changes |
+|---|---|---|
+| `melee_hit.wav` | `Audio/impactPunch_heavy_000.ogg` | Silence trimmed, peak -3 dBFS |
+| `mount.wav` | `Audio/impactMetal_light_001.ogg` | Silence trimmed, peak -5 dBFS |
+| `unmount.wav` | `Audio/impactMetal_light_003.ogg` | Silence trimmed, peak -9 dBFS (softer than the mount) |
+
+`melee_swing.wav` is original to this project: 0.32 s of pink noise from
+ffmpeg's `anoisesrc`, band-passed around 1.4 kHz with a quick fade in and a
+longer fade out, peak -6 dBFS. It is released with the rest of the code.
+
+All four are mono, 44100 Hz, 16-bit PCM WAV.

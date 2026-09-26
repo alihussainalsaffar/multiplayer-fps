@@ -41,6 +41,8 @@ fn raw(side: Side) -> bool {
 }
 
 thread_local! {
+    // Already `const`; clippy 1.94 flags it from inside the macro anyway.
+    #[allow(clippy::missing_const_for_thread_local)]
     /// (held now, held last poll) for Back and Forward.
     static STATE: Cell<[(bool, bool); 2]> = const { Cell::new([(false, false); 2]) };
 }

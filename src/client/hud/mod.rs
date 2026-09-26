@@ -60,6 +60,7 @@ struct DeathInfo {
     weapon: Weapon,
     headshot: bool,
     grenade: bool,
+    melee: bool,
     kind: FeedKind,
 }
 
@@ -126,6 +127,8 @@ pub struct Hud {
     pub throw_key: String,
     /// What the "mount" prompt's key cap says (shown when a mount is possible).
     pub mount_key: String,
+    /// The mount prompt and tag fade in and out: (prompt, tag), 0..1.
+    mount_fade: Cell<(f32, f32)>,
 }
 
 impl Hud {
@@ -162,6 +165,7 @@ impl Hud {
             show_net_graph: false,
             throw_key: "G".to_string(),
             mount_key: "Mouse 4".to_string(),
+            mount_fade: Cell::new((0.0, 0.0)),
         }
     }
 
@@ -206,7 +210,7 @@ impl Hud {
                 weapon,
                 headshot,
                 grenade,
-                ..
+                melee,
             } => {
                 let team_of = |id: u32| state.player(id).map(|p| p.team).unwrap_or(Team::None);
                 let kind = FeedEntry::classify(*killer, *victim);
@@ -219,6 +223,7 @@ impl Hud {
                     weapon: *weapon,
                     headshot: *headshot,
                     grenade: *grenade,
+                    melee: *melee,
                     by_me: *killer == me && *victim != me,
                     on_me: *victim == me,
                     widths: Cell::new((0, 0.0, 0.0)),
@@ -230,6 +235,7 @@ impl Hud {
                         weapon: *weapon,
                         headshot: *headshot,
                         grenade: *grenade,
+                        melee: *melee,
                         kind,
                     });
                     self.arrows.clear();
@@ -413,6 +419,7 @@ impl Hud {
             // The scoreboard sits over the crosshair; drawing both is noise.
             if !show_scores {
                 self.draw_combat(&ui, state, settings);
+                self.draw_mount(&ui, state);
             }
             self.draw_vitals(&ui, state);
             self.draw_stance(&ui, state);

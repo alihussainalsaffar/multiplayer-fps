@@ -64,7 +64,13 @@ impl Hud {
                 self.fonts.text_at(ui, name, ui.cx, y, Size::Big, Face::Hud, DANGER, Align::Center);
 
                 // Weapon line: silhouette, name, and a headshot tag.
-                let wname = if d.grenade { "FRAG GRENADE".to_string() } else { d.weapon.spec().name.to_uppercase() };
+                let wname = if d.grenade {
+                    "FRAG GRENADE".to_string()
+                } else if d.melee {
+                    "MELEE".to_string()
+                } else {
+                    d.weapon.spec().name.to_uppercase()
+                };
                 let icon_h = ui.px(12.0);
                 let icon_w = icon_h * 2.4;
                 let tw = self.fonts.measure(ui, &wname, Size::Small, Face::Hud);
@@ -81,6 +87,8 @@ impl Hud {
                     let icon_y = line_y - ui.cap(Size::Small) * 0.5;
                     if d.grenade {
                         icon_grenade(x + icon_w * 0.5, icon_y, icon_h * 1.8, INK);
+                    } else if d.melee {
+                        icon_knife(x + icon_w * 0.5, icon_y, icon_h * 1.8, INK);
                     } else {
                         icon_weapon(d.weapon, x + icon_w * 0.5, icon_y, icon_h, INK);
                     }

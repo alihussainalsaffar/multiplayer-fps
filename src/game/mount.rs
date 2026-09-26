@@ -73,6 +73,8 @@ pub const MELEE_RANGE: f32 = 1.4;
 pub const MELEE_CONE: f32 = 0.6;
 /// Damage from the front: two strikes put a fresh player down.
 pub const MELEE_DAMAGE: i32 = 55;
+// Two front strikes put a fresh player down: checked when compiling.
+const _: () = assert!(MELEE_DAMAGE * 2 >= super::MAX_HEALTH);
 /// From behind it is over at once.
 pub const MELEE_BACKSTAB_DAMAGE: i32 = 200;
 /// A strike counts as from behind when the attacker is within this angle
@@ -177,8 +179,6 @@ mod tests {
         // Out of reach, or behind me: nothing.
         assert_eq!(melee_damage(me, 0.0, vec2(2.0, 0.0), 0.0), None);
         assert_eq!(melee_damage(me, 0.0, vec2(-1.0, 0.0), 0.0), None);
-        // Two front strikes put a fresh player down.
-        assert!(MELEE_DAMAGE * 2 >= super::super::MAX_HEALTH);
     }
 
     #[test]

@@ -103,6 +103,25 @@ const HEAD_PITCH_LIMIT: f32 = deg(35.0);
 /// fraction of height.
 const RECOIL_KICK: f32 = deg(14.0);
 const RECOIL_SHOVE: f32 = 0.012;
+/// The melee strike: the lean into it, the gun arm's lift, the shoulders'
+/// drive forward (a share of the height) and the gun's turn in the hand.
+const MELEE_LEAN: f32 = deg(14.0);
+const MELEE_RAISE: f32 = deg(22.0);
+const MELEE_THRUST: f32 = 0.09;
+const MELEE_GUN_YAW: f32 = deg(-50.0);
+const MELEE_GUN_PITCH: f32 = deg(10.0);
+const MELEE_GUN_ROLL: f32 = deg(-35.0);
+
+/// How far out a melee strike is, 0..1, from `AnimState::melee` (1 as it
+/// starts, falling to 0): out in the first third, back over the rest.
+fn strike_arc(melee: f32) -> f32 {
+    if melee <= 0.0 {
+        return 0.0;
+    }
+    let p = 1.0 - melee.clamp(0.0, 1.0);
+    let t = if p < 0.35 { p / 0.35 } else { 1.0 - (p - 0.35) / 0.65 };
+    smoothstep(t)
+}
 /// Idle breathing: amplitude as a fraction of height (a few millimetres on a
 /// person), and rate in radians per second (about one breath in four).
 const BREATH: f32 = 0.0015;
@@ -718,9 +737,12 @@ impl HumanoidRig {
         // (slide). `bend` is the sum of the stance's rotations above the
         // arms and head, which they turn back out so the face and the gun
         // stay level whatever the stance.
+        // A melee strike: out fast, back slower, gone with life.
+        let strike = strike_arc(state.melee) * alive;
         let lie = -FRAC_PI_2 * prone;
         let torso = lerp(-CROUCH_LEAN * depth, self.prone_raise * (1.0 - fall), prone)
-            - SPRINT_LEAN * sprint;
+            - SPRINT_LEAN * sprint
+            - MELEE_LEAN * strike * (1.0 - prone);
         let torso = lerp(torso, SLIDE_LEAN, slide);
         let bend = lie + torso;
         let breath = BREATH * self.height * (state.time * BREATH_RATE).sin() * alive;
@@ -758,7 +780,8 @@ impl HumanoidRig {
             ),
             death_arm,
             fall,
-        ) + flail;
+        ) + flail
+            + MELEE_RAISE * strike;
         let support_raise = lerp(
             lerp(
                 lerp(
@@ -794,10 +817,11 @@ impl HumanoidRig {
         let gun_pitch = (arm_pitch + kick) * (1.0 - carry);
         // Recoil shoves the shoulders back along the aim, which for a lying
         // torso is along its own up axis.
+        // A strike drives them forward (the body faces -Z).
         let shove = Mat4::from_rotation_x(-bend).transform_vector3(vec3(
             0.0,
             0.0,
-            RECOIL_SHOVE * self.height * recoil,
+            (RECOIL_SHOVE * recoil - MELEE_THRUST * strike) * self.height,
         ));
 
         Angles {
@@ -828,7 +852,10 @@ impl HumanoidRig {
             // the death pose so the gun goes limp with the arm. The carry
             // then turns the gun across the body.
             undo: gun_raise + bend - gun_pitch,
-            carry: vec3(SPRINT_CARRY_YAW, SPRINT_CARRY_PITCH, SPRINT_CARRY_ROLL) * carry,
+            // The butt-stroke turns the gun in the hand: the stock swings
+            // round to lead, canted over.
+            carry: vec3(SPRINT_CARRY_YAW, SPRINT_CARRY_PITCH, SPRINT_CARRY_ROLL) * carry
+                + vec3(MELEE_GUN_YAW, MELEE_GUN_PITCH, MELEE_GUN_ROLL) * strike,
         }
     }
 
@@ -2362,6 +2389,33 @@ mod tests {
             };
             let moved = largest_move(&rig, &dead(aimed), &dead(hip));
             assert!(moved < 1e-4, "{name}: dead bodies differ by {moved}");
+        }
+    }
+
+    #[test]
+    fn a_melee_strike_drives_the_gun_hand_forward_and_blends_smoothly() {
+        let rig = rig();
+        let hand = |melee: f32| {
+            let state = AnimState {
+                melee,
+                ..AnimState::default()
+            };
+            rig.right_hand(&state).transform_point3(Vec3::ZERO)
+        };
+        let rest = hand(0.0);
+        let out = hand(0.65);
+        // Forward is -Z.
+        assert!(out.z < rest.z - 0.02 * rig.height, "the strike did not reach forward: {rest:?} -> {out:?}");
+        // Continuous through the strike, and home again at the end.
+        for k in 0..100 {
+            let (a, b) = (hand(k as f32 / 100.0), hand((k + 1) as f32 / 100.0));
+            assert!((a - b).length() < 0.05 * rig.height, "jump at {k}");
+        }
+        assert!((hand(0.0) - hand(0.0001)).length() < 0.01 * rig.height);
+        // It works from every stance, and not once dead.
+        for (crouch, prone) in [(1.0, 0.0), (0.0, 1.0)] {
+            let state = AnimState { melee: 0.65, crouch, prone, ..AnimState::default() };
+            assert!(rig.right_hand(&state).transform_point3(Vec3::ZERO).is_finite());
         }
     }
 }
