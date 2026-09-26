@@ -212,5 +212,3 @@ real server and connects **12 clients at once** over UDP.
   checklist maps each audit question to how to check it.
 - **`basic-version`**: the first, basic version: the requirements and bonuses with the
   classic floating eyeballs, kept for comparison.
-- **`models-and-bullets`**: an intermediate step (3D models and visible bullets
-  on top of the basic version).
