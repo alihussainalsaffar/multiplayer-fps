@@ -31,6 +31,14 @@ the frame rate the subject asks for.
 
 ## 3. Play
 
+On Windows, double-click **`Play Maze Wars.bat`** to build the client and open
+the graphical launcher. Rust must be installed; later incremental builds
+should be quick. You can also open the launcher from a terminal:
+
+```bash
+cargo run --release --bin client -- --gui
+```
+
 You need **two terminals**: one for the server, one for each player.
 
 ### Terminal 1 — the server
