@@ -13,7 +13,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-cargo build --release --bin client
+cargo build --release --bin client --bin server
 if errorlevel 1 (
     echo.
     echo The build failed - see the messages above.
