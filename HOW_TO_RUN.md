@@ -33,13 +33,21 @@ the frame rate the subject asks for.
 
 On Windows, double-click **`Play Maze Wars.bat`** to build the client and local
 server, then open the main menu. Choose a level and play solo, play against
-bots, or open Multiplayer to join a server. Rust must be installed; later
+bots, or open Multiplayer to join a server. Use the **FPS LIMIT** row to cap
+gameplay at 60 or 120 FPS, or remove the cap. The chosen limit is saved between
+launches. This sets a maximum, not a guarantee: actual FPS can be lower if the
+computer cannot render frames quickly enough. Rust must be installed; later
 incremental builds should be quick. You can also open the main menu from a
 terminal:
 
 ```bash
 cargo run --release --bin client -- --gui
 ```
+
+The FPS limit defaults to 60. In the main menu, select **FPS LIMIT** and use
+the left/right arrows or the on-screen buttons to choose 60 FPS, 120 FPS, or
+No limit. The setting is saved in the user's `.maze-wars` folder and is also
+used when logging in from the console.
 
 You need **two terminals**: one for the server, one for each player.
 

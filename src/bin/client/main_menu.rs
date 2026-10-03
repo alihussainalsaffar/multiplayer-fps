@@ -1,12 +1,94 @@
 //! Main menu for local practice and multiplayer.
 
+use std::fs;
+use std::io;
+use std::time::{Duration, Instant};
+
 use macroquad::prelude::*;
+
+use mfps::hosts::History;
 
 const BACKGROUND: Color = Color::new(0.035, 0.045, 0.065, 1.0);
 const PANEL: Color = Color::new(0.08, 0.10, 0.14, 1.0);
 const ACCENT: Color = Color::new(0.35, 0.88, 0.70, 1.0);
 const MUTED: Color = Color::new(0.62, 0.68, 0.76, 1.0);
 const MAX_BOTS: usize = 15;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FpsCap {
+    #[default]
+    Fps60,
+    Fps120,
+    Unlimited,
+}
+
+impl FpsCap {
+    pub fn load() -> FpsCap {
+        match fs::read_to_string(settings_path()) {
+            Ok(value) => match value.trim() {
+                "60" => FpsCap::Fps60,
+                "120" => FpsCap::Fps120,
+                "unlimited" => FpsCap::Unlimited,
+                _ => {
+                    eprintln!("invalid FPS limit setting; using 60 FPS");
+                    FpsCap::default()
+                }
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => FpsCap::default(),
+            Err(error) => {
+                eprintln!("could not read FPS limit setting: {error}");
+                FpsCap::default()
+            }
+        }
+    }
+
+    fn save(self) -> io::Result<()> {
+        let path = settings_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let value = match self {
+            FpsCap::Fps60 => "60\n",
+            FpsCap::Fps120 => "120\n",
+            FpsCap::Unlimited => "unlimited\n",
+        };
+        fs::write(path, value)
+    }
+
+    pub fn frame_duration(self) -> Option<Duration> {
+        match self {
+            FpsCap::Fps60 => Some(Duration::from_nanos(1_000_000_000 / 60)),
+            FpsCap::Fps120 => Some(Duration::from_nanos(1_000_000_000 / 120)),
+            FpsCap::Unlimited => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            FpsCap::Fps60 => "60 FPS",
+            FpsCap::Fps120 => "120 FPS",
+            FpsCap::Unlimited => "No limit",
+        }
+    }
+
+    fn adjust(self, increase: bool) -> FpsCap {
+        match (self, increase) {
+            (FpsCap::Fps60, true) => FpsCap::Fps120,
+            (FpsCap::Fps120, true) => FpsCap::Unlimited,
+            (FpsCap::Unlimited, true) => FpsCap::Fps60,
+            (FpsCap::Fps60, false) => FpsCap::Unlimited,
+            (FpsCap::Fps120, false) => FpsCap::Fps60,
+            (FpsCap::Unlimited, false) => FpsCap::Fps120,
+        }
+    }
+}
+
+fn settings_path() -> std::path::PathBuf {
+    History::path()
+        .parent()
+        .expect("host history has a parent folder")
+        .join("fps-limit.txt")
+}
 
 pub enum Choice {
     Solo { level: u32 },
@@ -18,10 +100,12 @@ pub enum Choice {
 const UP: KeyCode = KeyCode::Up;
 const DOWN: KeyCode = KeyCode::Down;
 
-pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
-    let mut selected = 2usize;
+pub async fn run(level: &mut u32, bots: &mut usize, fps_cap: &mut FpsCap) -> Choice {
+    let mut selected = 3usize;
+    let mut setting_error = String::new();
 
     loop {
+        let frame_start = Instant::now();
         let width = screen_width();
         let height = screen_height();
         let panel_width = 620.0f32.min(width - 32.0);
@@ -30,12 +114,16 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
         let pointer = Vec2::from(mouse_position());
         let clicked = is_mouse_button_pressed(MouseButton::Left);
 
-        let level_row = Rect::new(center_x - 260.0, height * 0.35, 520.0, 54.0);
+        let level_row = Rect::new(center_x - 260.0, height * 0.32, 520.0, 48.0);
         let level_left = Rect::new(level_row.x + 350.0, level_row.y, 52.0, level_row.h);
         let level_right = Rect::new(level_row.x + 462.0, level_row.y, 52.0, level_row.h);
-        let bot_row = Rect::new(center_x - 260.0, height * 0.45, 520.0, 54.0);
+        let bot_row = Rect::new(center_x - 260.0, height * 0.395, 520.0, 48.0);
         let bot_left = Rect::new(bot_row.x + 350.0, bot_row.y, 52.0, bot_row.h);
         let bot_right = Rect::new(bot_row.x + 462.0, bot_row.y, 52.0, bot_row.h);
+        let fps_row = Rect::new(center_x - 260.0, height * 0.47, 520.0, 48.0);
+        let fps_left = Rect::new(fps_row.x + 350.0, fps_row.y, 52.0, fps_row.h);
+        let fps_right = Rect::new(fps_row.x + 462.0, fps_row.y, 52.0, fps_row.h);
+        let before_fps_cap = *fps_cap;
 
         if is_key_pressed(KeyCode::Escape) {
             return Choice::Quit;
@@ -44,12 +132,13 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
             selected = selected.saturating_sub(1);
         }
         if is_key_pressed(DOWN) {
-            selected = (selected + 1).min(5);
+            selected = (selected + 1).min(6);
         }
         if is_key_pressed(KeyCode::Left) {
             match selected {
                 0 => *level = level.saturating_sub(1).max(1),
                 1 => *bots = bots.saturating_sub(1),
+                2 => *fps_cap = fps_cap.adjust(false),
                 _ => {}
             }
         }
@@ -57,6 +146,7 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
             match selected {
                 0 => *level = (*level + 1).min(3),
                 1 => *bots = (*bots + 1).min(MAX_BOTS),
+                2 => *fps_cap = fps_cap.adjust(true),
                 _ => {}
             }
         }
@@ -69,7 +159,17 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
                 *bots = bots.saturating_sub(1);
             } else if bot_right.contains(pointer) {
                 *bots = (*bots + 1).min(MAX_BOTS);
+            } else if fps_left.contains(pointer) {
+                *fps_cap = fps_cap.adjust(false);
+            } else if fps_right.contains(pointer) {
+                *fps_cap = fps_cap.adjust(true);
             }
+        }
+        if *fps_cap != before_fps_cap {
+            setting_error = match fps_cap.save() {
+                Ok(()) => String::new(),
+                Err(error) => format!("could not save FPS limit: {error}"),
+            };
         }
 
         clear_background(BACKGROUND);
@@ -103,12 +203,15 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
         draw_setting_row(bot_row, "BOT OPPONENTS", &bots.to_string(), selected == 1);
         draw_adjust_button(bot_left, "−", pointer, *bots > 0);
         draw_adjust_button(bot_right, "+", pointer, *bots < MAX_BOTS);
+        draw_setting_row(fps_row, "FPS LIMIT", fps_cap.label(), selected == 2);
+        draw_adjust_button(fps_left, "−", pointer, true);
+        draw_adjust_button(fps_right, "+", pointer, true);
 
         let button_width = 380.0f32.min(panel_width - 48.0);
         let button_x = center_x - button_width / 2.0;
-        let first_y = height * 0.59;
-        let button_height = 50.0;
-        let gap = 12.0;
+        let first_y = height * 0.575;
+        let button_height = 44.0;
+        let gap = 8.0;
         let solo_button = Rect::new(button_x, first_y, button_width, button_height);
         let bots_button = Rect::new(
             button_x,
@@ -129,10 +232,10 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
             button_height,
         );
         let buttons = [
-            (solo_button, "PLAY SOLO", 2usize),
-            (bots_button, "PLAY VS BOTS", 3usize),
-            (multiplayer_button, "MULTIPLAYER", 4usize),
-            (quit_button, "QUIT", 5usize),
+            (solo_button, "PLAY SOLO", 3usize),
+            (bots_button, "PLAY VS BOTS", 4usize),
+            (multiplayer_button, "MULTIPLAYER", 5usize),
+            (quit_button, "QUIT", 6usize),
         ];
 
         let mut choice = None;
@@ -174,6 +277,8 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
                 selected = 0;
             } else if bot_row.contains(pointer) {
                 selected = 1;
+            } else if fps_row.contains(pointer) {
+                selected = 2;
             } else if let Some(index) = choice {
                 selected = index;
             }
@@ -184,8 +289,8 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
         }
         if let Some(action) = choice {
             match action {
-                2 => return Choice::Solo { level: *level },
-                3 => {
+                3 => return Choice::Solo { level: *level },
+                4 => {
                     if *bots == 0 {
                         *bots = 1;
                     }
@@ -194,20 +299,73 @@ pub async fn run(level: &mut u32, bots: &mut usize) -> Choice {
                         count: *bots,
                     };
                 }
-                4 => return Choice::Multiplayer,
-                5 => return Choice::Quit,
+                5 => return Choice::Multiplayer,
+                6 => return Choice::Quit,
                 _ => {}
             }
         }
 
+        if !setting_error.is_empty() {
+            centered(&setting_error, center_x, height - 67.0, 16.0, RED);
+        }
         centered(
             "↑/↓ select    ←/→ change    Enter confirm    Esc quit",
             center_x,
-            height - 52.0,
+            height - 42.0,
             18.0,
             MUTED,
         );
+        limit_frame_rate(frame_start, *fps_cap);
         next_frame().await;
+    }
+}
+
+pub(super) fn limit_frame_rate(start: Instant, fps_cap: FpsCap) {
+    let Some(frame_duration) = fps_cap.frame_duration() else {
+        return;
+    };
+    let remaining = frame_duration.saturating_sub(start.elapsed());
+    if remaining > Duration::from_millis(2) {
+        std::thread::sleep(remaining - Duration::from_millis(1));
+    }
+    while start.elapsed() < frame_duration {
+        std::hint::spin_loop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fps_limits_map_to_the_requested_frame_intervals() {
+        assert_eq!(
+            FpsCap::Fps60.frame_duration(),
+            Some(Duration::from_nanos(1_000_000_000 / 60))
+        );
+        assert_eq!(
+            FpsCap::Fps120.frame_duration(),
+            Some(Duration::from_nanos(1_000_000_000 / 120))
+        );
+        assert_eq!(FpsCap::Unlimited.frame_duration(), None);
+    }
+
+    #[test]
+    fn fps_limit_selection_cycles_in_both_directions() {
+        assert_eq!(FpsCap::Fps60.adjust(true), FpsCap::Fps120);
+        assert_eq!(FpsCap::Fps120.adjust(true), FpsCap::Unlimited);
+        assert_eq!(FpsCap::Unlimited.adjust(true), FpsCap::Fps60);
+        assert_eq!(FpsCap::Fps60.adjust(false), FpsCap::Unlimited);
+        assert_eq!(FpsCap::Unlimited.adjust(false), FpsCap::Fps120);
+    }
+
+    #[test]
+    fn frame_limiter_waits_at_least_for_the_selected_frame_interval() {
+        for fps_cap in [FpsCap::Fps60, FpsCap::Fps120] {
+            let start = Instant::now();
+            limit_frame_rate(start, fps_cap);
+            assert!(start.elapsed() >= fps_cap.frame_duration().unwrap());
+        }
     }
 }
 

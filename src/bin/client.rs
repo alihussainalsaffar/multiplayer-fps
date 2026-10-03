@@ -47,10 +47,11 @@ const GUN_DOWN: f32 = 0.045;
 fn main() {
     let gui = parse_args();
     let mut history = History::load();
+    let fps_cap = main_menu::FpsCap::load();
 
     if gui {
         // The launcher draws inside the game window, so it opens straight away.
-        macroquad::Window::from_config(window_conf("maze wars"), gui_session(history));
+        macroquad::Window::from_config(window_conf("maze wars"), gui_session(history, fps_cap));
         return;
     }
 
@@ -72,7 +73,7 @@ fn main() {
 
     macroquad::Window::from_config(
         window_conf(&format!("maze wars - {name}")),
-        game(connection),
+        game(connection, fps_cap),
     );
 }
 
@@ -100,8 +101,8 @@ fn parse_args() -> bool {
     gui
 }
 
-/// vsync off: the subject wants a frame rate comfortably above 50, and a
-/// capped 60 tells us nothing about the renderer's real headroom.
+/// Vsync is off so the selectable 60/120 FPS cap is independent of monitor
+/// refresh rate. The cap is an upper limit; slower hardware may deliver less.
 fn window_conf(title: &str) -> Conf {
     Conf {
         window_title: title.to_string(),
@@ -174,17 +175,17 @@ fn console_login(history: &mut History) -> (String, String) {
 }
 
 /// The `--gui` path: main menu, then local practice or multiplayer.
-async fn gui_session(mut history: History) {
+async fn gui_session(mut history: History, mut fps_cap: main_menu::FpsCap) {
     let mut level = 1;
     let mut bots = 5;
     loop {
-        match main_menu::run(&mut level, &mut bots).await {
+        match main_menu::run(&mut level, &mut bots, &mut fps_cap).await {
             main_menu::Choice::Quit => return,
             main_menu::Choice::Solo { level } => {
-                start_local_game(level, 0).await;
+                start_local_game(level, 0, fps_cap).await;
             }
             main_menu::Choice::Bots { level, count } => {
-                start_local_game(level, count).await;
+                start_local_game(level, count, fps_cap).await;
             }
             main_menu::Choice::Multiplayer => {
                 let Some(launch) = launcher::run(&mut history).await else {
@@ -192,7 +193,7 @@ async fn gui_session(mut history: History) {
                 };
                 status_screen(&format!("connecting to {} ...", launch.address)).await;
                 match connect(&launch.address, &launch.name) {
-                    Ok(connection) => game(connection).await,
+                    Ok(connection) => game(connection, fps_cap).await,
                     Err(error) => {
                         message_screen(&format!("cannot join {}", launch.address), &error).await
                     }
@@ -202,13 +203,13 @@ async fn gui_session(mut history: History) {
     }
 }
 
-async fn start_local_game(level: u32, bots: usize) {
+async fn start_local_game(level: u32, bots: usize, fps_cap: main_menu::FpsCap) {
     status_screen("starting your match ...").await;
     match LocalServer::start(level, bots) {
         Ok(mut server) => {
             status_screen("connecting to your match ...").await;
             match connect(&server.address, "player") {
-                Ok(connection) => game(connection).await,
+                Ok(connection) => game(connection, fps_cap).await,
                 Err(error) => message_screen("cannot join the local match", &error).await,
             }
             if let Err(error) = server.stop() {
@@ -438,7 +439,7 @@ impl Me {
     }
 }
 
-async fn game(connection: Connection) {
+async fn game(connection: Connection, fps_cap: main_menu::FpsCap) {
     let Connection {
         socket,
         my_id,
@@ -502,6 +503,7 @@ async fn game(connection: Connection) {
     show_mouse(false);
 
     loop {
+        let frame_start = Instant::now();
         let dt = get_frame_time().min(0.05);
 
         // ---------------------------------------------------------- network
@@ -664,7 +666,7 @@ async fn game(connection: Connection) {
 
         draw_names(&me, &players, my_id, width, height);
         draw_minimap(&maze, &me, &players, my_id);
-        draw_hud(&players, my_id, last_health, level, mouse_look);
+        draw_hud(&players, my_id, last_health, level, mouse_look, fps_cap);
 
         if let Some((text, color, remaining)) = banner.as_mut() {
             *remaining -= dt;
@@ -686,6 +688,7 @@ async fn game(connection: Connection) {
             draw_scoreboard(&players, my_id, width, height);
         }
 
+        main_menu::limit_frame_rate(frame_start, fps_cap);
         next_frame().await;
     }
 }
@@ -944,14 +947,27 @@ fn draw_minimap(maze: &Maze, me: &Me, players: &[PlayerState], my_id: u32) {
     );
 }
 
-fn draw_hud(players: &[PlayerState], my_id: u32, health: i32, level: u32, mouse_look: bool) {
+fn draw_hud(
+    players: &[PlayerState],
+    my_id: u32,
+    health: i32,
+    level: u32,
+    mouse_look: bool,
+    fps_cap: main_menu::FpsCap,
+) {
     let width = screen_width();
     let height = screen_height();
 
     // Frame rate (required by the subject).
     let fps = get_fps();
     let color = if fps >= 50 { GREEN } else { ORANGE };
-    draw_text(format!("FPS: {fps}"), width - 132.0, 30.0, 28.0, color);
+    let fps_text = match fps_cap {
+        main_menu::FpsCap::Fps60 => format!("FPS: {fps} / 60"),
+        main_menu::FpsCap::Fps120 => format!("FPS: {fps} / 120"),
+        main_menu::FpsCap::Unlimited => format!("FPS: {fps}"),
+    };
+    let fps_width = measure_text(&fps_text, None, 28, 1.0).width;
+    draw_text(&fps_text, width - fps_width - 18.0, 30.0, 28.0, color);
     // The server sends level 0 when it is running a maze made in the editor.
     let where_we_are = if level == 0 {
         "custom maze".to_string()
