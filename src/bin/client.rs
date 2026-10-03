@@ -8,6 +8,7 @@
 
 use std::io::{self, Write as _};
 use std::net::UdpSocket;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use macroquad::audio::{play_sound_once, Sound};
@@ -20,6 +21,9 @@ use mfps::launcher;
 use mfps::maze::Maze;
 use mfps::mesh3d::{self, Model, EYE_HEIGHT};
 use mfps::protocol::*;
+
+#[path = "client/main_menu.rs"]
+mod main_menu;
 
 const FOV_Y: f32 = 1.05; // vertical field of view, radians
 const MOVE_SPEED: f32 = 3.2; // tiles per second
@@ -169,33 +173,163 @@ fn console_login(history: &mut History) -> (String, String) {
     (address, name)
 }
 
-/// The `--gui` path: launcher screen, then the game, returning to the launcher
-/// if the connection fails so a typo does not cost a restart.
+/// The `--gui` path: main menu, then local practice or multiplayer.
 async fn gui_session(mut history: History) {
+    let mut level = 1;
+    let mut bots = 5;
     loop {
-        let Some(launch) = launcher::run(&mut history).await else {
-            return;
-        };
-
-        // connect() blocks, so paint one frame saying so before it runs.
-        clear_background(Color::new(0.05, 0.06, 0.09, 1.0));
-        let text = format!("connecting to {} ...", launch.address);
-        let size = measure_text(&text, None, 30, 1.0);
-        draw_text(
-            &text,
-            (screen_width() - size.width) / 2.0,
-            screen_height() / 2.0,
-            30.0,
-            WHITE,
-        );
-        next_frame().await;
-
-        match connect(&launch.address, &launch.name) {
-            Ok(connection) => {
-                game(connection).await;
-                return;
+        match main_menu::run(&mut level, &mut bots).await {
+            main_menu::Choice::Quit => return,
+            main_menu::Choice::Solo { level } => {
+                start_local_game(level, 0).await;
             }
-            Err(error) => message_screen(&format!("cannot join {}", launch.address), &error).await,
+            main_menu::Choice::Bots { level, count } => {
+                start_local_game(level, count).await;
+            }
+            main_menu::Choice::Multiplayer => {
+                let Some(launch) = launcher::run(&mut history).await else {
+                    continue;
+                };
+                status_screen(&format!("connecting to {} ...", launch.address)).await;
+                match connect(&launch.address, &launch.name) {
+                    Ok(connection) => game(connection).await,
+                    Err(error) => {
+                        message_screen(&format!("cannot join {}", launch.address), &error).await
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn start_local_game(level: u32, bots: usize) {
+    status_screen("starting your match ...").await;
+    match LocalServer::start(level, bots) {
+        Ok(mut server) => {
+            status_screen("connecting to your match ...").await;
+            match connect(&server.address, "player") {
+                Ok(connection) => game(connection).await,
+                Err(error) => message_screen("cannot join the local match", &error).await,
+            }
+            if let Err(error) = server.stop() {
+                message_screen("could not stop the local server", &error).await;
+            }
+        }
+        Err(error) => message_screen("cannot start the local match", &error).await,
+    }
+}
+
+async fn status_screen(text: &str) {
+    clear_background(Color::new(0.05, 0.06, 0.09, 1.0));
+    let size = measure_text(text, None, 30, 1.0);
+    draw_text(
+        text,
+        (screen_width() - size.width) / 2.0,
+        screen_height() / 2.0,
+        30.0,
+        WHITE,
+    );
+    next_frame().await;
+}
+
+struct LocalServer {
+    child: Child,
+    address: String,
+}
+
+impl LocalServer {
+    fn start(level: u32, bots: usize) -> Result<Self, String> {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let server_name = if cfg!(windows) {
+            "server.exe"
+        } else {
+            "server"
+        };
+        let server_path = executable
+            .parent()
+            .ok_or_else(|| "the client executable has no parent folder".to_string())?
+            .join(server_name);
+        if !server_path.is_file() {
+            return Err(format!(
+                "{} is missing; rebuild the client and server",
+                server_path.display()
+            ));
+        }
+
+        let port = UdpSocket::bind("127.0.0.1:0")
+            .and_then(|socket| socket.local_addr())
+            .map_err(|error| format!("cannot find a free local port: {error}"))?
+            .port();
+        let mut command = Command::new(&server_path);
+        command
+            .args([
+                "--level",
+                &level.to_string(),
+                "--port",
+                &port.to_string(),
+                "--bots",
+                &bots.to_string(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("cannot start {}: {error}", server_path.display()))?;
+
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return Err(format!("the local server stopped immediately ({status})"));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let mut message = format!("cannot check the local server: {error}");
+                    if let Err(cleanup_error) = child.kill() {
+                        message.push_str(&format!("; could not stop it: {cleanup_error}"));
+                    }
+                    if let Err(cleanup_error) = child.wait() {
+                        message.push_str(&format!("; could not wait for it: {cleanup_error}"));
+                    }
+                    return Err(message);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+
+        Ok(Self {
+            child,
+            address: format!("127.0.0.1:{port}"),
+        })
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        match self.child.try_wait() {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                self.child
+                    .kill()
+                    .map_err(|error| format!("could not stop local server: {error}"))?;
+                self.child
+                    .wait()
+                    .map(|_| ())
+                    .map_err(|error| format!("could not wait for local server: {error}"))
+            }
+            Err(error) => Err(format!("could not check local server status: {error}")),
+        }
+    }
+}
+
+impl Drop for LocalServer {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            eprintln!("{error}");
         }
     }
 }

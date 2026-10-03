@@ -1,5 +1,5 @@
 @echo off
-rem Build and open the Maze Wars graphical launcher.
+rem Build and open the Maze Wars main menu.
 rem Rust is required: https://rustup.rs
 
 rem Run from the folder this file is in, so the game finds its assets.
@@ -14,7 +14,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-cargo build --release --bin client
+cargo build --release --bin client --bin server
 if errorlevel 1 (
     echo.
     echo The build failed - see the messages above.
